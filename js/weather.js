@@ -1,0 +1,459 @@
+/**
+ * Browser-direct multi-source weather fetcher for GitHub Pages (100% static, no backend).
+ * Fetches CORS-friendly, no-API-key sources in parallel:
+ *   - ECMWF IFS, NOAA GFS, MET Norway, DWD ICON via Open-Meteo
+ *   - Official US National Weather Service via api.weather.gov
+ */
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const cache = new Map();
+
+const WMO_CODES = {
+  0: { label: 'Clear sky', icon: 'clear' },
+  1: { label: 'Mainly clear', icon: 'partly-cloudy' },
+  2: { label: 'Partly cloudy', icon: 'partly-cloudy' },
+  3: { label: 'Overcast', icon: 'cloudy' },
+  45: { label: 'Fog', icon: 'fog' },
+  48: { label: 'Rime fog', icon: 'fog' },
+  51: { label: 'Light drizzle', icon: 'drizzle' },
+  53: { label: 'Drizzle', icon: 'drizzle' },
+  55: { label: 'Dense drizzle', icon: 'drizzle' },
+  56: { label: 'Freezing drizzle', icon: 'sleet' },
+  57: { label: 'Heavy freezing drizzle', icon: 'sleet' },
+  61: { label: 'Light rain', icon: 'rain' },
+  63: { label: 'Rain', icon: 'rain' },
+  65: { label: 'Heavy rain', icon: 'rain-heavy' },
+  66: { label: 'Freezing rain', icon: 'sleet' },
+  67: { label: 'Heavy freezing rain', icon: 'sleet' },
+  71: { label: 'Light snow', icon: 'snow' },
+  73: { label: 'Snow', icon: 'snow' },
+  75: { label: 'Heavy snow', icon: 'snow' },
+  77: { label: 'Snow grains', icon: 'snow' },
+  80: { label: 'Light showers', icon: 'rain' },
+  81: { label: 'Rain showers', icon: 'rain' },
+  82: { label: 'Violent showers', icon: 'rain-heavy' },
+  85: { label: 'Light snow showers', icon: 'snow' },
+  86: { label: 'Heavy snow showers', icon: 'snow' },
+  95: { label: 'Thunderstorm', icon: 'storm' },
+  96: { label: 'Thunderstorm with hail', icon: 'storm' },
+  99: { label: 'Severe thunderstorm', icon: 'storm' },
+};
+
+const OPEN_METEO_MODELS = [
+  {
+    id: 'ecmwf',
+    name: 'ECMWF IFS',
+    provider: 'European Centre (via Open-Meteo)',
+    color: '#3b82f6',
+    model: 'ecmwf_ifs025',
+    coverage: 'Global',
+  },
+  {
+    id: 'gfs',
+    name: 'NOAA GFS',
+    provider: 'US Global Forecast System (via Open-Meteo)',
+    color: '#f59e0b',
+    model: 'gfs_seamless',
+    coverage: 'Global',
+  },
+  {
+    id: 'metno',
+    name: 'MET Norway',
+    provider: 'Norwegian Met Institute (via Open-Meteo)',
+    color: '#8b5cf6',
+    model: 'metno_seamless',
+    coverage: 'Nordic / Global',
+  },
+  {
+    id: 'icon',
+    name: 'DWD ICON',
+    provider: 'German Weather Service (via Open-Meteo)',
+    color: '#10b981',
+    model: 'icon_seamless',
+    coverage: 'Global',
+  },
+];
+
+function wmoToCondition(code) {
+  return WMO_CODES[code] ?? { label: 'Cloudy', icon: 'cloudy' };
+}
+
+function nwsTextToCondition(text = '') {
+  const t = text.toLowerCase();
+  if (t.includes('thunder') || t.includes('t-storm')) return { label: text, icon: 'storm' };
+  if (t.includes('sleet') || t.includes('freezing') || t.includes('ice')) return { label: text, icon: 'sleet' };
+  if (t.includes('snow') || t.includes('flurr') || t.includes('blizzard')) return { label: text, icon: 'snow' };
+  if (t.includes('heavy rain')) return { label: text, icon: 'rain-heavy' };
+  if (t.includes('rain') || t.includes('shower')) return { label: text, icon: 'rain' };
+  if (t.includes('drizzle')) return { label: text, icon: 'drizzle' };
+  if (t.includes('fog') || t.includes('mist') || t.includes('haze')) return { label: text, icon: 'fog' };
+  if (t.includes('partly') || t.includes('mostly sunny') || t.includes('mostly clear')) return { label: text, icon: 'partly-cloudy' };
+  if (t.includes('cloud') || t.includes('overcast')) return { label: text, icon: 'cloudy' };
+  if (t.includes('sunny') || t.includes('clear')) return { label: text, icon: 'clear' };
+  return { label: text || 'Cloudy', icon: 'cloudy' };
+}
+
+function round1(val) {
+  if (typeof val !== 'number' || Number.isNaN(val)) return null;
+  return Math.round(val * 10) / 10;
+}
+
+function avg(values) {
+  const valid = values.filter((v) => typeof v === 'number' && !Number.isNaN(v));
+  if (valid.length === 0) return null;
+  return round1(valid.reduce((sum, v) => sum + v, 0) / valid.length);
+}
+
+function spread(values) {
+  const valid = values.filter((v) => typeof v === 'number' && !Number.isNaN(v));
+  if (valid.length < 2) return 0;
+  return round1(Math.max(...valid) - Math.min(...valid));
+}
+
+function mostCommon(items) {
+  const counts = new Map();
+  for (const item of items) {
+    if (!item) continue;
+    counts.set(item, (counts.get(item) || 0) + 1);
+  }
+  let best = null;
+  let bestCount = 0;
+  for (const [val, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = val;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+async function fetchOpenMeteoModel(config, lat, lon) {
+  const started = performance.now();
+  try {
+    const params = new URLSearchParams({
+      latitude: String(lat),
+      longitude: String(lon),
+      models: config.model,
+      current: 'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m',
+      hourly: 'temperature_2m,precipitation_probability,weather_code,wind_speed_10m',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+      timezone: 'auto',
+      forecast_days: '7',
+    });
+
+    const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const cur = data.current || {};
+    if (typeof cur.temperature_2m !== 'number') {
+      throw new Error('Outside model domain');
+    }
+
+    const cond = wmoToCondition(cur.weather_code);
+    const hourlyTimes = data.hourly?.time || [];
+    const nowPrefix = (cur.time || '').slice(0, 13);
+    let startIdx = hourlyTimes.findIndex((t) => t.slice(0, 13) >= nowPrefix);
+    if (startIdx < 0) startIdx = 0;
+
+    const hourly = [];
+    for (let i = startIdx; i < Math.min(startIdx + 24, hourlyTimes.length); i++) {
+      const hCond = wmoToCondition(data.hourly.weather_code?.[i]);
+      hourly.push({
+        time: hourlyTimes[i],
+        tempC: round1(data.hourly.temperature_2m?.[i]),
+        precipProb: round1(data.hourly.precipitation_probability?.[i]),
+        windKph: round1(data.hourly.wind_speed_10m?.[i]),
+        icon: hCond.icon,
+        condition: hCond.label,
+      });
+    }
+
+    const daily = (data.daily?.time || []).map((date, i) => {
+      const dCond = wmoToCondition(data.daily.weather_code?.[i]);
+      return {
+        date,
+        highC: round1(data.daily.temperature_2m_max?.[i]),
+        lowC: round1(data.daily.temperature_2m_min?.[i]),
+        precipProb: round1(data.daily.precipitation_probability_max?.[i]),
+        icon: dCond.icon,
+        condition: dCond.label,
+      };
+    });
+
+    return {
+      ...config,
+      status: 'ok',
+      latencyMs: Math.round(performance.now() - started),
+      updatedAt: cur.time || new Date().toISOString(),
+      timezone: data.timezone || 'UTC',
+      current: {
+        tempC: round1(cur.temperature_2m),
+        feelsLikeC: round1(cur.apparent_temperature),
+        humidity: round1(cur.relative_humidity_2m),
+        windKph: round1(cur.wind_speed_10m),
+        precipProb: hourly[0]?.precipProb ?? null,
+        condition: cond.label,
+        icon: cond.icon,
+      },
+      hourly,
+      daily,
+    };
+  } catch (err) {
+    return {
+      ...config,
+      status: 'error',
+      latencyMs: Math.round(performance.now() - started),
+      error: err?.message || 'Unavailable',
+    };
+  }
+}
+
+async function fetchNws(lat, lon) {
+  const meta = {
+    id: 'nws',
+    name: 'National Weather Service',
+    provider: 'NOAA / weather.gov',
+    color: '#ef4444',
+    coverage: 'US Only',
+  };
+  const started = performance.now();
+  try {
+    const pointRes = await fetch(`https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`, {
+      headers: { Accept: 'application/geo+json' },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (pointRes.status === 404) {
+      return { ...meta, status: 'unsupported', latencyMs: Math.round(performance.now() - started), error: 'Coverage limited to US locations' };
+    }
+    if (!pointRes.ok) throw new Error(`HTTP ${pointRes.status}`);
+    const pointData = await pointRes.json();
+    const forecastUrl = pointData.properties?.forecast;
+    const hourlyUrl = pointData.properties?.forecastHourly;
+    if (!forecastUrl || !hourlyUrl) throw new Error('Missing forecast URLs');
+
+    const [dailyRes, hourlyRes] = await Promise.all([
+      fetch(forecastUrl, { headers: { Accept: 'application/geo+json' }, signal: AbortSignal.timeout(8000) }),
+      fetch(hourlyUrl, { headers: { Accept: 'application/geo+json' }, signal: AbortSignal.timeout(8000) }),
+    ]);
+
+    if (!hourlyRes.ok) throw new Error(`Hourly HTTP ${hourlyRes.status}`);
+    const hourlyData = await hourlyRes.json();
+    const dailyData = dailyRes.ok ? await dailyRes.json() : null;
+    const periods = hourlyData.properties?.periods || [];
+    if (periods.length === 0) throw new Error('Empty hourly forecast');
+
+    const toC = (temp, unit) => (typeof temp !== 'number' ? null : unit === 'F' ? round1(((temp - 32) * 5) / 9) : round1(temp));
+    const parseWindKph = (str = '') => {
+      const nums = str.match(/\d+/g)?.map(Number) || [];
+      if (!nums.length) return null;
+      return round1((nums.reduce((a, b) => a + b, 0) / nums.length) * 1.60934);
+    };
+
+    const first = periods[0];
+    const firstCond = nwsTextToCondition(first.shortForecast);
+    const hourly = periods.slice(0, 24).map((p) => {
+      const c = nwsTextToCondition(p.shortForecast);
+      return {
+        time: p.startTime.slice(0, 16),
+        tempC: toC(p.temperature, p.temperatureUnit),
+        precipProb: round1(p.probabilityOfPrecipitation?.value ?? 0),
+        windKph: parseWindKph(p.windSpeed),
+        icon: c.icon,
+        condition: c.label,
+      };
+    });
+
+    const dailyMap = new Map();
+    for (const p of dailyData?.properties?.periods || []) {
+      const date = p.startTime.slice(0, 10);
+      if (!dailyMap.has(date)) {
+        dailyMap.set(date, { date, highC: null, lowC: null, precipProb: null, icon: null, condition: null });
+      }
+      const entry = dailyMap.get(date);
+      const tC = toC(p.temperature, p.temperatureUnit);
+      const pop = p.probabilityOfPrecipitation?.value ?? 0;
+      const c = nwsTextToCondition(p.shortForecast);
+      if (p.isDaytime) {
+        entry.highC = tC;
+        entry.icon = c.icon;
+        entry.condition = c.label;
+      } else {
+        entry.lowC = tC;
+        if (!entry.icon) {
+          entry.icon = c.icon;
+          entry.condition = c.label;
+        }
+      }
+      entry.precipProb = entry.precipProb == null ? pop : Math.max(entry.precipProb, pop);
+    }
+
+    return {
+      ...meta,
+      status: 'ok',
+      latencyMs: Math.round(performance.now() - started),
+      updatedAt: hourlyData.properties?.updateTime || first.startTime,
+      current: {
+        tempC: toC(first.temperature, first.temperatureUnit),
+        feelsLikeC: toC(first.temperature, first.temperatureUnit),
+        humidity: round1(first.relativeHumidity?.value),
+        windKph: parseWindKph(first.windSpeed),
+        precipProb: round1(first.probabilityOfPrecipitation?.value ?? 0),
+        condition: firstCond.label,
+        icon: firstCond.icon,
+      },
+      hourly,
+      daily: Array.from(dailyMap.values()).slice(0, 7),
+    };
+  } catch (err) {
+    return {
+      ...meta,
+      status: 'error',
+      latencyMs: Math.round(performance.now() - started),
+      error: err?.message || 'Unavailable',
+    };
+  }
+}
+
+export function buildConsensus(sources) {
+  const active = sources.filter((s) => s.status === 'ok' && s.current);
+  if (active.length === 0) return null;
+
+  const temps = active.map((s) => s.current.tempC);
+  const tempSpreadC = spread(temps);
+  const agreement =
+    active.length < 2
+      ? 'single'
+      : tempSpreadC <= 1.5
+        ? 'high'
+        : tempSpreadC <= 3.5
+          ? 'moderate'
+          : 'diverging';
+
+  const icon = mostCommon(active.map((s) => s.current.icon)) || 'cloudy';
+  const matchingSource = active.find((s) => s.current.icon === icon) || active[0];
+
+  const hourlyBuckets = new Map();
+  for (const src of active) {
+    for (const h of src.hourly || []) {
+      const key = h.time.slice(0, 13);
+      if (!hourlyBuckets.has(key)) {
+        hourlyBuckets.set(key, { time: h.time, temps: [], precips: [], winds: [], icons: [], bySource: {} });
+      }
+      const bucket = hourlyBuckets.get(key);
+      if (typeof h.tempC === 'number') {
+        bucket.temps.push(h.tempC);
+        bucket.bySource[src.id] = h.tempC;
+      }
+      if (typeof h.precipProb === 'number') bucket.precips.push(h.precipProb);
+      if (typeof h.windKph === 'number') bucket.winds.push(h.windKph);
+      if (h.icon) bucket.icons.push(h.icon);
+    }
+  }
+
+  const hourly = Array.from(hourlyBuckets.values())
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .slice(0, 24)
+    .map((b) => ({
+      time: b.time,
+      tempC: avg(b.temps),
+      minTempC: b.temps.length ? round1(Math.min(...b.temps)) : null,
+      maxTempC: b.temps.length ? round1(Math.max(...b.temps)) : null,
+      spreadC: spread(b.temps),
+      precipProb: avg(b.precips),
+      windKph: avg(b.winds),
+      icon: mostCommon(b.icons) || 'cloudy',
+      bySource: b.bySource,
+    }));
+
+  const dailyBuckets = new Map();
+  for (const src of active) {
+    for (const d of src.daily || []) {
+      const key = d.date.slice(0, 10);
+      if (!dailyBuckets.has(key)) {
+        dailyBuckets.set(key, { date: key, highs: [], lows: [], precips: [], icons: [], bySource: {} });
+      }
+      const bucket = dailyBuckets.get(key);
+      if (typeof d.highC === 'number') bucket.highs.push(d.highC);
+      if (typeof d.lowC === 'number') bucket.lows.push(d.lowC);
+      if (typeof d.precipProb === 'number') bucket.precips.push(d.precipProb);
+      if (d.icon) bucket.icons.push(d.icon);
+      bucket.bySource[src.id] = { highC: d.highC, lowC: d.lowC, precipProb: d.precipProb, icon: d.icon, condition: d.condition };
+    }
+  }
+
+  const daily = Array.from(dailyBuckets.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, 7)
+    .map((b) => ({
+      date: b.date,
+      highC: avg(b.highs),
+      lowC: avg(b.lows),
+      highSpreadC: spread(b.highs),
+      lowSpreadC: spread(b.lows),
+      precipProb: avg(b.precips),
+      icon: mostCommon(b.icons) || 'cloudy',
+      bySource: b.bySource,
+    }));
+
+  return {
+    sourceCount: active.length,
+    agreement,
+    tempSpreadC,
+    current: {
+      tempC: avg(temps),
+      minTempC: round1(Math.min(...temps)),
+      maxTempC: round1(Math.max(...temps)),
+      feelsLikeC: avg(active.map((s) => s.current.feelsLikeC)),
+      windKph: avg(active.map((s) => s.current.windKph)),
+      humidity: avg(active.map((s) => s.current.humidity)),
+      precipProb: avg(active.map((s) => s.current.precipProb)),
+      icon,
+      condition: matchingSource.current.condition,
+    },
+    hourly,
+    daily,
+  };
+}
+
+export async function getMultiSourceWeather({ lat, lon, name = '', region = '' }) {
+  const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+    return {
+      ...cached.payload,
+      location: { ...cached.payload.location, name: name || cached.payload.location.name, region: region || cached.payload.location.region },
+      cached: true,
+    };
+  }
+
+  const [ecmwf, gfs, metno, icon, nws] = await Promise.all([
+    fetchOpenMeteoModel(OPEN_METEO_MODELS[0], lat, lon),
+    fetchOpenMeteoModel(OPEN_METEO_MODELS[1], lat, lon),
+    fetchOpenMeteoModel(OPEN_METEO_MODELS[2], lat, lon),
+    fetchOpenMeteoModel(OPEN_METEO_MODELS[3], lat, lon),
+    fetchNws(lat, lon),
+  ]);
+
+  const sources = [ecmwf, gfs, nws, metno, icon];
+  const consensus = buildConsensus(sources);
+
+  const payload = {
+    location: {
+      name: name || `${lat.toFixed(2)}, ${lon.toFixed(2)}`,
+      region,
+      lat,
+      lon,
+    },
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    consensus,
+    sources,
+  };
+
+  if (consensus) {
+    cache.set(key, { fetchedAt: Date.now(), payload });
+  }
+  return payload;
+}
