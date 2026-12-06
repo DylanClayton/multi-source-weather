@@ -16,7 +16,7 @@ const state = {
   unit: localStorage.getItem('skyblend_unit') || 'F',
   theme: localStorage.getItem('skyblend_theme') || 'system',
   metric: 'temp',
-  daypartDay: 'today',
+  daypartIndex: 0,
   favorites: loadJsonStorage('skyblend_favorites', []),
   cities: POPULAR_CITIES,
   currentLocation: null,
@@ -41,6 +41,7 @@ const els = {
   banner: document.getElementById('status-banner'),
   alerts: document.getElementById('alerts-section'),
   hero: document.getElementById('hero-section'),
+  daypartSection: document.getElementById('daypart-section'),
   daypartSwitcher: document.getElementById('daypart-switcher'),
   daypartGrid: document.getElementById('daypart-grid'),
   sourcePills: document.getElementById('source-pills'),
@@ -189,12 +190,6 @@ function applyUnitButtons() {
 function applyMetricButtons() {
   els.metricSwitcher.querySelectorAll('button').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.metric === state.metric));
-  });
-}
-
-function applyDaypartButtons() {
-  els.daypartSwitcher.querySelectorAll('button').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.day === state.daypartDay));
   });
 }
 
@@ -433,10 +428,53 @@ function renderHero(consensus = getActiveConsensus()) {
   });
 }
 
+function formatShortDayPill(dateStr, idx) {
+  if (idx === 0) return 'Today';
+  if (idx === 1) return 'Tomorrow';
+  const d = new Date(`${dateStr}T12:00:00`);
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 function renderDayparts(consensus = getActiveConsensus()) {
-  const periods = consensus?.dayparts?.[state.daypartDay] || [];
-  if (periods.length === 0) {
+  const daily = consensus?.daily || [];
+  if (daily.length === 0) {
+    els.daypartSwitcher.innerHTML = '';
     els.daypartGrid.innerHTML = `<div class="chart-empty" style="grid-column:1/-1">Daypart breakdown unavailable.</div>`;
+    return;
+  }
+
+  if (state.daypartIndex >= daily.length) state.daypartIndex = 0;
+  const selectedDay = daily[state.daypartIndex];
+  const periods = consensus?.daypartsByDate?.[selectedDay.date] || [];
+
+  els.daypartSwitcher.innerHTML = daily
+    .map((d, idx) => {
+      const active = idx === state.daypartIndex;
+      return `
+        <button
+          type="button"
+          class="day-pill"
+          data-day-idx="${idx}"
+          aria-pressed="${active}"
+          title="${formatDayName(d.date, idx)}: High ${formatTemp(d.highC, false)} / Low ${formatTemp(d.lowC)}"
+        >
+          ${escapeHtml(formatShortDayPill(d.date, idx))}
+        </button>
+      `;
+    })
+    .join('');
+
+  els.daypartSwitcher.querySelectorAll('.day-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.daypartIndex = Number(btn.dataset.dayIdx);
+      const c = getActiveConsensus();
+      renderDayparts(c);
+      renderDailyTable(c);
+    });
+  });
+
+  if (periods.length === 0) {
+    els.daypartGrid.innerHTML = `<div class="chart-empty" style="grid-column:1/-1">Daypart breakdown unavailable for this date.</div>`;
     return;
   }
 
@@ -451,7 +489,7 @@ function renderDayparts(consensus = getActiveConsensus()) {
                 <div class="daypart-range">${escapeHtml(p.range)}</div>
               </div>
             </div>
-            <div class="source-unavailable">No forecast data for this window</div>
+            <div class="source-unavailable">No hourly data for this window</div>
           </article>
         `;
       }
@@ -678,7 +716,7 @@ function renderDailyTable(consensus = getActiveConsensus()) {
         .join('');
 
       return `
-        <tr>
+        <tr data-day-idx="${idx}" class="${idx === state.daypartIndex ? 'is-selected' : ''}" title="Click to view Morning / Afternoon / Evening / Overnight breakdown">
           <td>
             <div class="day-cell">
               <span class="day-icon">${weatherIcon(d.icon)}</span>
@@ -698,6 +736,16 @@ function renderDailyTable(consensus = getActiveConsensus()) {
       `;
     })
     .join('');
+
+  tbody.querySelectorAll('tr[data-day-idx]').forEach((row) => {
+    row.addEventListener('click', () => {
+      state.daypartIndex = Number(row.dataset.dayIdx);
+      const c = getActiveConsensus();
+      renderDayparts(c);
+      renderDailyTable(c);
+      els.daypartSection?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
 }
 
 function renderDashboard() {
@@ -718,17 +766,18 @@ function renderAll() {
 function buildDemoData(city) {
   const base = 11.5;
   const now = new Date();
-  const makeHourly = (offset) =>
-    Array.from({ length: 24 }, (_, i) => {
+  const makeHourly = (offset, hours = 24) =>
+    Array.from({ length: hours }, (_, i) => {
       const d = new Date(now.getTime() + i * 3600_000);
       const iso = d.toISOString().slice(0, 13) + ':00';
       const wave = Math.sin((i - 6) / 3.8) * 3.8;
       return {
         time: iso,
         tempC: Math.round((base + offset + wave) * 10) / 10,
-        precipProb: i > 10 && i < 18 ? Math.min(95, Math.round(55 + offset * 12)) : Math.max(5, Math.round(12 + offset * 4)),
+        precipProb: i % 24 > 10 && i % 24 < 18 ? Math.min(95, Math.round(55 + offset * 12)) : Math.max(5, Math.round(12 + offset * 4)),
         windKph: Math.max(4, Math.round((14 + offset * 3 + Math.cos(i / 4) * 5) * 10) / 10),
-        icon: i > 10 && i < 18 ? 'rain' : 'partly-cloudy',
+        icon: i % 24 > 10 && i % 24 < 18 ? 'rain' : 'partly-cloudy',
+        condition: i % 24 > 10 && i % 24 < 18 ? 'Rain showers' : 'Partly cloudy',
       };
     });
 
@@ -747,11 +796,11 @@ function buildDemoData(city) {
     });
 
   const sources = [
-    { id: 'ecmwf', name: 'ECMWF IFS', shortName: 'ECMWF', provider: 'European Centre (Demo)', description: 'High-resolution European global model.', color: '#3b82f6', coverage: 'Global', url: 'https://www.ecmwf.int/', status: 'ok', latencyMs: 142, current: { tempC: 11.8, feelsLikeC: 10.4, humidity: 64, windKph: 15, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.3), daily: makeDaily(0.4) },
-    { id: 'gfs', name: 'NOAA GFS', shortName: 'GFS', provider: 'US Global Forecast System (Demo)', description: 'US National Weather Service global model.', color: '#f59e0b', coverage: 'Global', url: 'https://www.ncei.noaa.gov/', status: 'ok', latencyMs: 168, current: { tempC: 12.9, feelsLikeC: 11.5, humidity: 58, windKph: 18, precipProb: 15, condition: 'Mainly clear', icon: 'partly-cloudy' }, hourly: makeHourly(1.1), daily: makeDaily(1.2) },
-    { id: 'nws', name: 'National Weather Service', shortName: 'NWS', provider: 'NOAA / weather.gov (Demo)', description: 'Official US human-curated forecast.', color: '#ef4444', coverage: 'US Only', url: 'https://www.weather.gov/', status: 'ok', latencyMs: 210, current: { tempC: 11.1, feelsLikeC: 10.1, humidity: 66, windKph: 16, precipProb: 30, condition: 'Mostly Cloudy', icon: 'cloudy' }, hourly: makeHourly(-0.4), daily: makeDaily(-0.3) },
-    { id: 'metno', name: 'MET Norway', shortName: 'MET No.', provider: 'Norwegian Met Institute (Demo)', description: 'Nordic high-res model blended globally.', color: '#8b5cf6', coverage: 'Nordic / Global', url: 'https://www.yr.no/', status: 'ok', latencyMs: 195, current: { tempC: 10.7, feelsLikeC: 9.6, humidity: 69, windKph: 14, precipProb: 25, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(-0.7), daily: makeDaily(-0.6) },
-    { id: 'icon', name: 'DWD ICON', shortName: 'ICON', provider: 'German Weather Service (Demo)', description: 'German Meteorological Service global model.', color: '#10b981', coverage: 'Global', url: 'https://www.dwd.de/', status: 'ok', latencyMs: 155, current: { tempC: 11.5, feelsLikeC: 10.3, humidity: 62, windKph: 13, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.0), daily: makeDaily(0.1) },
+    { id: 'ecmwf', name: 'ECMWF IFS', shortName: 'ECMWF', provider: 'European Centre (Demo)', description: 'High-resolution European global model.', color: '#3b82f6', coverage: 'Global', url: 'https://www.ecmwf.int/', status: 'ok', latencyMs: 142, current: { tempC: 11.8, feelsLikeC: 10.4, humidity: 64, windKph: 15, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.3, 24), hourlyFull: makeHourly(0.3, 192), daily: makeDaily(0.4) },
+    { id: 'gfs', name: 'NOAA GFS', shortName: 'GFS', provider: 'US Global Forecast System (Demo)', description: 'US National Weather Service global model.', color: '#f59e0b', coverage: 'Global', url: 'https://www.ncei.noaa.gov/', status: 'ok', latencyMs: 168, current: { tempC: 12.9, feelsLikeC: 11.5, humidity: 58, windKph: 18, precipProb: 15, condition: 'Mainly clear', icon: 'partly-cloudy' }, hourly: makeHourly(1.1, 24), hourlyFull: makeHourly(1.1, 192), daily: makeDaily(1.2) },
+    { id: 'nws', name: 'National Weather Service', shortName: 'NWS', provider: 'NOAA / weather.gov (Demo)', description: 'Official US human-curated forecast.', color: '#ef4444', coverage: 'US Only', url: 'https://www.weather.gov/', status: 'ok', latencyMs: 210, current: { tempC: 11.1, feelsLikeC: 10.1, humidity: 66, windKph: 16, precipProb: 30, condition: 'Mostly Cloudy', icon: 'cloudy' }, hourly: makeHourly(-0.4, 24), hourlyFull: makeHourly(-0.4, 156), daily: makeDaily(-0.3) },
+    { id: 'metno', name: 'MET Norway', shortName: 'MET No.', provider: 'Norwegian Met Institute (Demo)', description: 'Nordic high-res model blended globally.', color: '#8b5cf6', coverage: 'Nordic / Global', url: 'https://www.yr.no/', status: 'ok', latencyMs: 195, current: { tempC: 10.7, feelsLikeC: 9.6, humidity: 69, windKph: 14, precipProb: 25, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(-0.7, 24), hourlyFull: makeHourly(-0.7, 192), daily: makeDaily(-0.6) },
+    { id: 'icon', name: 'DWD ICON', shortName: 'ICON', provider: 'German Weather Service (Demo)', description: 'German Meteorological Service global model.', color: '#10b981', coverage: 'Global', url: 'https://www.dwd.de/', status: 'ok', latencyMs: 155, current: { tempC: 11.5, feelsLikeC: 10.3, humidity: 62, windKph: 13, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.0, 24), hourlyFull: makeHourly(0.0, 192), daily: makeDaily(0.1) },
   ];
 
   return {
@@ -951,14 +1000,6 @@ els.metricSwitcher.querySelectorAll('button').forEach((btn) => {
   });
 });
 
-els.daypartSwitcher.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    state.daypartDay = btn.dataset.day;
-    applyDaypartButtons();
-    renderDayparts();
-  });
-});
-
 els.unitF.addEventListener('click', () => {
   state.unit = 'F';
   localStorage.setItem('skyblend_unit', 'F');
@@ -984,5 +1025,4 @@ els.themeBtn.addEventListener('click', () => {
 applyTheme();
 applyUnitButtons();
 applyMetricButtons();
-applyDaypartButtons();
 loadLocation(getInitialLocation());

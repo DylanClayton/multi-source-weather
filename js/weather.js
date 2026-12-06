@@ -150,7 +150,7 @@ async function fetchOpenMeteoModel(config, lat, lon) {
       hourly: 'temperature_2m,precipitation_probability,weather_code,wind_speed_10m',
       daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max',
       timezone: 'auto',
-      forecast_days: '7',
+      forecast_days: '8',
     });
 
     const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`, {
@@ -182,9 +182,9 @@ async function fetchOpenMeteoModel(config, lat, lon) {
       });
     }
 
-    // Keep first 72 hours (starting from 00:00 today) for Morning/Afternoon/Evening/Overnight breakdowns
+    // Keep full 8-day hourly window (up to 192h) so all 7 days including Day 7 Overnight have daypart data
     const hourlyFull = [];
-    for (let i = 0; i < Math.min(72, hourlyTimes.length); i++) {
+    for (let i = 0; i < Math.min(192, hourlyTimes.length); i++) {
       const hCond = wmoToCondition(data.hourly.weather_code?.[i]);
       hourlyFull.push({
         time: hourlyTimes[i],
@@ -298,7 +298,7 @@ async function fetchNws(lat, lon) {
       };
     };
     const hourly = periods.slice(0, 24).map(mapPeriod);
-    const hourlyFull = periods.slice(0, 72).map(mapPeriod);
+    const hourlyFull = periods.slice(0, 192).map(mapPeriod);
 
     const dailyMap = new Map();
     for (const p of dailyData?.properties?.periods || []) {
@@ -563,10 +563,10 @@ export function buildConsensus(sources, enabledIds = null) {
 
   const nowTimeStr = hourly[0]?.time || active[0]?.updatedAt || '';
   const currentLocalHour = nowTimeStr.length >= 13 ? Number(nowTimeStr.slice(11, 13)) : null;
-  const dayparts = {
-    today: todayFirst ? buildDaypartsForDate(active, todayFirst.date, currentLocalHour, true) : [],
-    tomorrow: tomorrowSecond ? buildDaypartsForDate(active, tomorrowSecond.date, null, false) : [],
-  };
+  const daypartsByDate = {};
+  daily.forEach((d, idx) => {
+    daypartsByDate[d.date] = buildDaypartsForDate(active, d.date, idx === 0 ? currentLocalHour : null, idx === 0);
+  });
 
   return {
     sourceCount: active.length,
@@ -581,7 +581,7 @@ export function buildConsensus(sources, enabledIds = null) {
       sunset,
       uvMax,
     },
-    dayparts,
+    daypartsByDate,
     current: {
       tempC: avg(temps),
       minTempC: temps.length ? round1(Math.min(...temps)) : null,

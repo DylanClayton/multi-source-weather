@@ -767,6 +767,46 @@ body {
 }
 
 /* Daypart Breakdown (Morning / Afternoon / Evening / Overnight) */
+.daypart-days {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  max-width: 100%;
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.15rem;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.daypart-days::-webkit-scrollbar {
+  display: none;
+}
+
+.day-pill {
+  flex: 0 0 auto;
+  padding: 0.36rem 0.78rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.day-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.day-pill[aria-pressed='true'] {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
 .daypart-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1183,8 +1223,16 @@ body {
   box-shadow: 2px 0 6px -4px rgba(15, 23, 42, 0.22);
 }
 
+.forecast-table tbody tr {
+  cursor: pointer;
+}
+
 .forecast-table tbody tr:hover td {
   background: var(--surface-alt);
+}
+
+.forecast-table tbody tr.is-selected td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--accent), 2px 0 6px -4px rgba(15, 23, 42, 0.22);
 }
 
 .forecast-table td.cell-warm {
