@@ -279,6 +279,12 @@ export function renderHourlyChart(
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       showIdx(activeIdx < 0 ? 0 : activeIdx - 1, true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      showIdx(0, true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      showIdx(hourly.length - 1, true);
     } else if (e.key === 'Escape') {
       hideTooltip();
     }

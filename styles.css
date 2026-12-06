@@ -807,6 +807,18 @@ body {
   border-color: var(--accent);
 }
 
+.daypart-summary {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  padding: 0.34rem 0.72rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .daypart-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

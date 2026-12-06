@@ -12,6 +12,16 @@ function loadJsonStorage(key, fallback) {
   }
 }
 
+const ALL_SOURCE_IDS = ['ecmwf', 'gfs', 'nws', 'metno', 'icon'];
+
+function loadEnabledSources() {
+  const saved = loadJsonStorage('skyblend_enabled_sources', null);
+  if (Array.isArray(saved) && saved.length > 0) {
+    return new Set(saved.filter((id) => ALL_SOURCE_IDS.includes(id)));
+  }
+  return new Set(ALL_SOURCE_IDS);
+}
+
 const state = {
   unit: localStorage.getItem('skyblend_unit') || 'F',
   theme: localStorage.getItem('skyblend_theme') || 'system',
@@ -21,7 +31,7 @@ const state = {
   cities: POPULAR_CITIES,
   currentLocation: null,
   data: null,
-  enabledSources: new Set(['ecmwf', 'gfs', 'nws', 'metno', 'icon']),
+  enabledSources: loadEnabledSources(),
   searchResults: [],
   searchHighlight: -1,
   loadSeq: 0,
@@ -43,6 +53,7 @@ const els = {
   alerts: document.getElementById('alerts-section'),
   hero: document.getElementById('hero-section'),
   daypartSection: document.getElementById('daypart-section'),
+  daypartSummary: document.getElementById('daypart-summary'),
   daypartSwitcher: document.getElementById('daypart-switcher'),
   daypartGrid: document.getElementById('daypart-grid'),
   sourcePills: document.getElementById('source-pills'),
@@ -334,6 +345,7 @@ function renderHero(consensus = getActiveConsensus()) {
   const { location } = data;
   const cur = consensus.current;
   els.hero.dataset.condition = cur.icon || 'partly-cloudy';
+  document.title = `${formatTemp(cur.tempC)} ${location.name} · SkyBlend`;
 
   const agreementLabel = {
     high: `High Agreement (${formatSpread(consensus.tempSpreadC)})`,
@@ -417,6 +429,16 @@ function renderHero(consensus = getActiveConsensus()) {
 
   document.getElementById('share-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
+    const shareTitle = `${location.name} Weather · SkyBlend`;
+    const shareText = `${location.name}: ${formatTemp(cur.tempC)} (${cur.condition}) blended across ${consensus.sourceCount} sources`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: shareTitle, text: shareText, url: window.location.href });
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
     try {
       await navigator.clipboard.writeText(window.location.href);
       btn.textContent = '✓ Copied';
@@ -443,6 +465,7 @@ function renderDayparts(consensus = getActiveConsensus()) {
   const daily = consensus?.daily || [];
   if (daily.length === 0) {
     els.daypartSwitcher.innerHTML = '';
+    if (els.daypartSummary) els.daypartSummary.hidden = true;
     els.daypartGrid.innerHTML = `<div class="chart-empty" style="grid-column:1/-1">Daypart breakdown unavailable.</div>`;
     return;
   }
@@ -450,6 +473,13 @@ function renderDayparts(consensus = getActiveConsensus()) {
   if (state.daypartIndex >= daily.length) state.daypartIndex = 0;
   const selectedDay = daily[state.daypartIndex];
   const periods = consensus?.daypartsByDate?.[selectedDay.date] || [];
+
+  if (els.daypartSummary) {
+    const dayLabel = formatDayName(selectedDay.date, state.daypartIndex);
+    const precipText = selectedDay.precipProb != null ? ` · ${Math.round(selectedDay.precipProb)}% precip` : '';
+    els.daypartSummary.textContent = `${dayLabel} · H ${formatTemp(selectedDay.highC, false)} / L ${formatTemp(selectedDay.lowC)}${precipText}`;
+    els.daypartSummary.hidden = false;
+  }
 
   els.daypartSwitcher.innerHTML = daily
     .map((d, idx) => {
@@ -563,6 +593,7 @@ function renderSources(consensus = getActiveConsensus()) {
 
   document.getElementById('reset-sources-btn')?.addEventListener('click', () => {
     okSources.forEach((s) => state.enabledSources.add(s.id));
+    localStorage.setItem('skyblend_enabled_sources', JSON.stringify([...state.enabledSources]));
     renderDashboard();
   });
 
@@ -574,6 +605,7 @@ function renderSources(consensus = getActiveConsensus()) {
       } else {
         state.enabledSources.add(id);
       }
+      localStorage.setItem('skyblend_enabled_sources', JSON.stringify([...state.enabledSources]));
       // Single-pass consensus recalculation across the entire dashboard
       renderDashboard();
     });

@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SkyBlend — Multi-Source Weather Comparison</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
+    <meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
     <meta
       name="description"
       content="Compare live weather forecasts side by side across ECMWF, NOAA GFS, National Weather Service, MET Norway, and DWD ICON."
@@ -84,6 +88,7 @@
             <h2 id="daypart-heading">Daypart Breakdown</h2>
             <p class="panel-sub">Select any day over the next week (or tap a 7-day row) for morning, afternoon, evening, and overnight consensus.</p>
           </div>
+          <div id="daypart-summary" class="daypart-summary" hidden></div>
         </div>
         <div class="daypart-days" id="daypart-switcher" role="group" aria-label="Select forecast day"></div>
         <div class="daypart-grid" id="daypart-grid"></div>
