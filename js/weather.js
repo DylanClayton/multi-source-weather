@@ -144,7 +144,7 @@ async function fetchOpenMeteoModel(config, lat, lon) {
       models: config.model,
       current: 'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m',
       hourly: 'temperature_2m,precipitation_probability,weather_code,wind_speed_10m',
-      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max',
       timezone: 'auto',
       forecast_days: '7',
     });
@@ -185,6 +185,9 @@ async function fetchOpenMeteoModel(config, lat, lon) {
         highC: round1(data.daily.temperature_2m_max?.[i]),
         lowC: round1(data.daily.temperature_2m_min?.[i]),
         precipProb: round1(data.daily.precipitation_probability_max?.[i]),
+        sunrise: data.daily.sunrise?.[i] || null,
+        sunset: data.daily.sunset?.[i] || null,
+        uvMax: round1(data.daily.uv_index_max?.[i]),
         icon: dCond.icon,
         condition: dCond.label,
       };
@@ -457,12 +460,24 @@ export function buildConsensus(sources, enabledIds = null) {
       bySource: b.bySource,
     }));
 
+  const todayFirst = daily[0] || null;
+  const sunrise = active.map((s) => s.daily?.[0]?.sunrise).find(Boolean) || null;
+  const sunset = active.map((s) => s.daily?.[0]?.sunset).find(Boolean) || null;
+  const uvMax = avg(active.map((s) => s.daily?.[0]?.uvMax));
+
   return {
     sourceCount: active.length,
     agreement,
     tempSpreadC,
     warmestSource: warmestSource ? { id: warmestSource.id, name: warmestSource.name, tempC: warmestSource.current.tempC } : null,
     coolestSource: coolestSource ? { id: coolestSource.id, name: coolestSource.name, tempC: coolestSource.current.tempC } : null,
+    today: {
+      highC: todayFirst?.highC ?? null,
+      lowC: todayFirst?.lowC ?? null,
+      sunrise,
+      sunset,
+      uvMax,
+    },
     current: {
       tempC: avg(temps),
       minTempC: temps.length ? round1(Math.min(...temps)) : null,

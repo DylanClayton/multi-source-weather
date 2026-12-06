@@ -56,6 +56,46 @@ body {
   border: 0;
 }
 
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 1rem;
+  z-index: 100;
+  background: var(--accent);
+  color: #fff;
+  padding: 0.55rem 0.95rem;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 0.88rem;
+  text-decoration: none;
+  box-shadow: var(--shadow);
+}
+
+.skip-link:focus {
+  top: 0.75rem;
+}
+
+@media (max-width: 560px) {
+  .topbar-inner {
+    gap: 0.65rem;
+  }
+  .search-form {
+    order: 3;
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* Topbar */
 .topbar {
   position: sticky;
@@ -547,6 +587,38 @@ body {
   color: #fecaca;
 }
 
+.hero-today-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+  font-size: 0.8rem;
+  color: rgba(248, 250, 252, 0.88);
+}
+
+.hero-chip {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+}
+
+.reset-btn {
+  padding: 0.34rem 0.7rem;
+  border-radius: 999px;
+  border: 1px dashed var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chart-dot {
+  stroke: var(--surface);
+  stroke-width: 1.8;
+}
+
 .takeaway-strip {
   grid-column: 1 / -1;
   background: rgba(255, 255, 255, 0.09);
@@ -949,7 +1021,8 @@ body {
   left: 0;
   z-index: 2;
   background: var(--surface);
-  box-shadow: 2px 0 6px -4px rgba(15, 23, 42, 0.18);
+  border-right: 1px solid var(--border);
+  box-shadow: 2px 0 6px -4px rgba(15, 23, 42, 0.22);
 }
 
 .forecast-table tbody tr:hover td {

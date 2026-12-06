@@ -261,17 +261,38 @@ function renderAlerts() {
   els.alerts.hidden = false;
 }
 
+function formatClockTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    // Handles both YYYY-MM-DDTHH:MM and full ISO timestamps
+    const timePart = isoStr.includes('T') ? isoStr.split('T')[1].slice(0, 5) : '';
+    if (timePart && !isoStr.endsWith('Z') && !/[+-]\d{2}:\d{2}$/.test(isoStr)) {
+      const [hStr, mStr] = timePart.split(':');
+      const h = Number(hStr);
+      return `${h % 12 || 12}:${mStr} ${h >= 12 ? 'PM' : 'AM'}`;
+    }
+    return new Date(isoStr).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 function buildTakeaway(consensus) {
   const parts = [];
   const hourly = consensus.hourly || [];
-  const peakRain = hourly.reduce(
+  const peakPrecip = hourly.reduce(
     (best, h) => (typeof h.precipProb === 'number' && h.precipProb > (best?.precipProb ?? -1) ? h : best),
     null,
   );
-  if (peakRain && peakRain.precipProb >= 35) {
-    const hr = Number(peakRain.time.slice(11, 13));
+  if (peakPrecip && peakPrecip.precipProb >= 35) {
+    const hr = Number(peakPrecip.time.slice(11, 13));
     const hrLabel = `${hr % 12 || 12} ${hr >= 12 ? 'PM' : 'AM'}`;
-    parts.push(`Rain chance peaks around ${hrLabel} (${Math.round(peakRain.precipProb)}%)`);
+    const isFrozen =
+      peakPrecip.icon === 'snow' ||
+      peakPrecip.icon === 'sleet' ||
+      (typeof peakPrecip.tempC === 'number' && peakPrecip.tempC <= 1);
+    const kind = isFrozen ? 'Snow/mix' : 'Rain';
+    parts.push(`${kind} chance peaks around ${hrLabel} (${Math.round(peakPrecip.precipProb)}%)`);
   } else {
     parts.push('Low precipitation chance over the next 24 hours');
   }
@@ -315,6 +336,18 @@ function renderHero() {
 
   const fav = isFavorite(state.currentLocation);
   const takeaway = buildTakeaway(consensus);
+  const today = consensus.today || {};
+  const todayChips = [
+    today.highC != null && today.lowC != null
+      ? `<span class="hero-chip">Today H ${formatTemp(today.highC, false)} / L ${formatTemp(today.lowC)}</span>`
+      : '',
+    today.sunrise && today.sunset
+      ? `<span class="hero-chip">☀ ${formatClockTime(today.sunrise)} – ${formatClockTime(today.sunset)}</span>`
+      : '',
+    today.uvMax != null ? `<span class="hero-chip">Peak UV ${Math.round(today.uvMax)}</span>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
 
   els.hero.innerHTML = `
     <div>
@@ -322,6 +355,9 @@ function renderHero() {
         <h1>${escapeHtml(location.name)}</h1>
         <button type="button" id="fav-toggle-btn" class="fav-btn" aria-pressed="${fav}" title="${fav ? 'Remove from saved cities' : 'Save city'}">
           ${fav ? '★ Saved' : '☆ Save'}
+        </button>
+        <button type="button" id="share-btn" class="fav-btn" title="Copy shareable link to this city">
+          ↗ Share
         </button>
         ${location.region ? `<span class="hero-region">${escapeHtml(location.region)}</span>` : ''}
       </div>
@@ -332,10 +368,11 @@ function renderHero() {
           <div class="hero-cond">${escapeHtml(cur.condition)}</div>
           <div class="hero-range">
             Blended across ${consensus.sourceCount} active source${consensus.sourceCount === 1 ? '' : 's'}
-            · Range ${formatTemp(cur.minTempC, false)} – ${formatTemp(cur.maxTempC)}
+            · Model spread ${formatTemp(cur.minTempC, false)} – ${formatTemp(cur.maxTempC)}
           </div>
         </div>
       </div>
+      ${todayChips ? `<div class="hero-today-chips">${todayChips}</div>` : ''}
       <div class="hero-meta-row">
         <span class="agreement-pill ${consensus.agreement}">${agreementLabel}</span>
         ${data.fetchedAt ? `<span class="updated-tag">${formatFetchedTime(data.fetchedAt)}${data.cached ? ' (cached)' : ''}</span>` : ''}
@@ -369,6 +406,22 @@ function renderHero() {
   document.getElementById('fav-toggle-btn')?.addEventListener('click', () => {
     toggleFavorite(state.currentLocation);
   });
+
+  document.getElementById('share-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      btn.textContent = '✓ Copied';
+      setTimeout(() => {
+        btn.textContent = '↗ Share';
+      }, 1800);
+    } catch {
+      btn.textContent = 'Copy URL from bar';
+      setTimeout(() => {
+        btn.textContent = '↗ Share';
+      }, 2000);
+    }
+  });
 }
 
 function renderSources() {
@@ -378,25 +431,38 @@ function renderSources() {
   const consensus = getActiveConsensus();
   const consensusTemp = consensus?.current?.tempC ?? null;
 
-  els.sourcePills.innerHTML = data.sources
-    .map((s) => {
-      const ok = s.status === 'ok';
-      const active = ok && state.enabledSources.has(s.id);
-      return `
-        <button
-          type="button"
-          class="source-pill"
-          data-source="${s.id}"
-          aria-pressed="${active}"
-          ${ok ? '' : 'disabled'}
-          title="${ok ? `Toggle ${s.name}` : s.error || 'Unavailable'}"
-        >
-          <span class="dot" style="background:${s.color}"></span>
-          ${escapeHtml(s.name)}
-        </button>
-      `;
-    })
-    .join('');
+  const okSources = data.sources.filter((s) => s.status === 'ok');
+  const anyDisabled = okSources.some((s) => !state.enabledSources.has(s.id));
+
+  els.sourcePills.innerHTML =
+    data.sources
+      .map((s) => {
+        const ok = s.status === 'ok';
+        const active = ok && state.enabledSources.has(s.id);
+        return `
+          <button
+            type="button"
+            class="source-pill"
+            data-source="${s.id}"
+            aria-pressed="${active}"
+            ${ok ? '' : 'disabled'}
+            title="${ok ? `Toggle ${s.name}` : s.error || 'Unavailable'}"
+          >
+            <span class="dot" style="background:${s.color}"></span>
+            ${escapeHtml(s.name)}
+          </button>
+        `;
+      })
+      .join('') +
+    (anyDisabled ? `<button type="button" id="reset-sources-btn" class="reset-btn">Reset all</button>` : '');
+
+  document.getElementById('reset-sources-btn')?.addEventListener('click', () => {
+    okSources.forEach((s) => state.enabledSources.add(s.id));
+    renderHero();
+    renderSources();
+    renderChart();
+    renderDailyTable();
+  });
 
   els.sourcePills.querySelectorAll('.source-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -462,7 +528,7 @@ function renderSources() {
             <div><span>Precip</span><strong>${s.current.precipProb != null ? `${Math.round(s.current.precipProb)}%` : '—'}</strong></div>
           </div>
           <div class="source-footer">
-            <span>${escapeHtml(s.coverage)}</span>
+            <span>${escapeHtml(s.coverage)}${s.updatedAt ? ` · ${formatClockTime(s.updatedAt)}` : ''}</span>
             <span>${s.latencyMs ? `${s.latencyMs} ms` : 'Live'}</span>
           </div>
         </article>

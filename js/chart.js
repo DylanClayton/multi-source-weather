@@ -173,18 +173,22 @@ export function renderHourlyChart(
         ${sourcePaths}
         ${consensusPts.length >= 2 ? `<path d="${consensusPts.join(' ')}" fill="none" class="chart-consensus-line" stroke-width="2.4" stroke-dasharray="5 4" />` : ''}
         <line id="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${H - pad.bottom}" class="chart-crosshair" visibility="hidden" />
+        <g id="chart-dots" pointer-events="none"></g>
         ${hitTargets}
       </svg>
-      <div class="chart-tooltip" id="chart-tooltip" role="status" aria-live="polite" hidden></div>
+      <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+      <div class="sr-only" id="chart-sr-status" aria-live="polite"></div>
     </div>
   `;
 
   const svg = container.querySelector('.chart-svg');
   const crosshair = container.querySelector('#chart-crosshair');
+  const dotsGroup = container.querySelector('#chart-dots');
   const tooltip = container.querySelector('#chart-tooltip');
+  const srStatus = container.querySelector('#chart-sr-status');
   let activeIdx = -1;
 
-  function showIdx(idx) {
+  function showIdx(idx, announceSr = false) {
     const clamped = Math.max(0, Math.min(hourly.length - 1, idx));
     const h = hourly[clamped];
     if (!h) return;
@@ -198,6 +202,16 @@ export function renderHourlyChart(
     const hourNum = Number(h.time.slice(11, 13));
     const timeLabel = `${hourNum % 12 || 12}:00 ${hourNum >= 12 ? 'PM' : 'AM'}`;
     const map = getMap(h);
+
+    // Highlighted point markers for each active source at this hour
+    dotsGroup.innerHTML = activeSources
+      .map((s) => {
+        const v = map[s.id];
+        if (typeof v !== 'number') return '';
+        return `<circle cx="${x.toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="4.2" fill="${s.color}" class="chart-dot" />`;
+      })
+      .join('');
+
     const rows = activeSources
       .map((s) => {
         const v = map[s.id];
@@ -218,6 +232,14 @@ export function renderHourlyChart(
     `;
     tooltip.hidden = false;
 
+    if (announceSr) {
+      const summary = activeSources
+        .map((s) => (typeof map[s.id] === 'number' ? `${s.name} ${formatVal(map[s.id])}` : ''))
+        .filter(Boolean)
+        .join(', ');
+      srStatus.textContent = `${timeLabel}: ${summary}`;
+    }
+
     // Keep tooltip safely inside chart bounds on mobile & desktop
     const pct = (x / W) * 100;
     tooltip.style.left = '';
@@ -232,13 +254,14 @@ export function renderHourlyChart(
   function hideTooltip() {
     activeIdx = -1;
     crosshair.setAttribute('visibility', 'hidden');
+    dotsGroup.innerHTML = '';
     tooltip.hidden = true;
   }
 
   const handlePointer = (e) => {
     const target = e.target.closest('.chart-hit');
     if (!target) return;
-    showIdx(Number(target.dataset.idx));
+    showIdx(Number(target.dataset.idx), false);
   };
 
   svg.addEventListener('pointermove', handlePointer);
@@ -246,16 +269,16 @@ export function renderHourlyChart(
   svg.addEventListener('pointerleave', hideTooltip);
 
   svg.addEventListener('focus', () => {
-    if (activeIdx < 0) showIdx(0);
+    if (activeIdx < 0) showIdx(0, true);
   });
   svg.addEventListener('blur', hideTooltip);
   svg.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
-      showIdx(activeIdx < 0 ? 0 : activeIdx + 1);
+      showIdx(activeIdx < 0 ? 0 : activeIdx + 1, true);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      showIdx(activeIdx < 0 ? 0 : activeIdx - 1);
+      showIdx(activeIdx < 0 ? 0 : activeIdx - 1, true);
     } else if (e.key === 'Escape') {
       hideTooltip();
     }
