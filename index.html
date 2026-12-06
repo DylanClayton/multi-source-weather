@@ -69,6 +69,7 @@
     </header>
 
     <main class="container" id="main-content">
+      <div id="sr-announce" class="sr-only" aria-live="polite"></div>
       <div id="status-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
       <section id="alerts-section" class="alerts-section" aria-label="Active weather alerts" hidden></section>
@@ -103,12 +104,15 @@
         <div class="panel-head">
           <div>
             <h2 id="hourly-heading">Next 24 Hours — Model Spread</h2>
-            <p class="panel-sub">Compare hourly predictions and model uncertainty across enabled sources.</p>
+            <p class="panel-sub" id="hourly-sub">Compare hourly predictions and model uncertainty across enabled sources.</p>
           </div>
-          <div class="segmented" id="metric-switcher" role="group" aria-label="Chart metric">
-            <button type="button" class="seg-btn" data-metric="temp" aria-pressed="true">Temp</button>
-            <button type="button" class="seg-btn" data-metric="precip" aria-pressed="false">Precip %</button>
-            <button type="button" class="seg-btn" data-metric="wind" aria-pressed="false">Wind</button>
+          <div class="hourly-controls">
+            <button type="button" id="hourly-reset-btn" class="reset-btn" hidden>Back to Next 24h</button>
+            <div class="segmented" id="metric-switcher" role="group" aria-label="Chart metric">
+              <button type="button" class="seg-btn" data-metric="temp" aria-pressed="true">Temp</button>
+              <button type="button" class="seg-btn" data-metric="precip" aria-pressed="false">Precip %</button>
+              <button type="button" class="seg-btn" data-metric="wind" aria-pressed="false">Wind</button>
+            </div>
           </div>
         </div>
         <div id="hourly-chart"></div>
@@ -119,6 +123,10 @@
           <div>
             <h2 id="daily-heading">7-Day Multi-Source Forecast</h2>
             <p class="panel-sub">High / Low temperatures and precipitation chance compared across providers.</p>
+          </div>
+          <div class="table-legend" aria-hidden="true">
+            <span class="legend-item"><span class="swatch swatch-warm"></span>Warmest model</span>
+            <span class="legend-item"><span class="swatch swatch-cool"></span>Coolest model</span>
           </div>
         </div>
         <div class="table-scroll">

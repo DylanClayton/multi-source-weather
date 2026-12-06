@@ -6,9 +6,9 @@
 
 export function renderHourlyChart(
   container,
-  { consensus, sources, enabledIds, unit, metric = 'temp', formatTemp, formatWind },
+  { consensus, hourlySeries = null, isNext24h = true, sources, enabledIds, unit, metric = 'temp', formatTemp, formatWind },
 ) {
-  const hourly = consensus?.hourly || [];
+  const hourly = hourlySeries || consensus?.hourly || [];
   if (hourly.length < 2) {
     container.innerHTML = `<div class="chart-empty">Not enough hourly data to plot comparison.</div>`;
     return;
@@ -114,7 +114,7 @@ export function renderHourlyChart(
     .map((h, i) => {
       if (i % 3 !== 0 && i !== hourly.length - 1) return '';
       const hourNum = Number(h.time.slice(11, 13));
-      const label = i === 0 ? 'Now' : `${hourNum % 12 || 12}${hourNum >= 12 ? 'p' : 'a'}`;
+      const label = isNext24h && i === 0 ? 'Now' : `${hourNum % 12 || 12}${hourNum >= 12 ? 'p' : 'a'}`;
       return `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" class="chart-axis-label">${label}</text>`;
     })
     .join('');

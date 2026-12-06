@@ -564,8 +564,61 @@ export function buildConsensus(sources, enabledIds = null) {
   const nowTimeStr = hourly[0]?.time || active[0]?.updatedAt || '';
   const currentLocalHour = nowTimeStr.length >= 13 ? Number(nowTimeStr.slice(11, 13)) : null;
   const daypartsByDate = {};
+  const hourlyByDate = {};
+
+  // Group full 192h hourly data by YYYY-MM-DD so the Hourly Spread chart can plot any selected day
+  const fullBuckets = new Map();
+  for (const src of active) {
+    for (const h of src.hourlyFull || src.hourly || []) {
+      const key = h.time.slice(0, 13);
+      if (!fullBuckets.has(key)) {
+        fullBuckets.set(key, {
+          time: h.time,
+          temps: [],
+          precips: [],
+          winds: [],
+          icons: [],
+          bySource: {},
+          bySourcePrecip: {},
+          bySourceWind: {},
+        });
+      }
+      const bucket = fullBuckets.get(key);
+      if (typeof h.tempC === 'number') {
+        bucket.temps.push(h.tempC);
+        bucket.bySource[src.id] = h.tempC;
+      }
+      if (typeof h.precipProb === 'number') {
+        bucket.precips.push(h.precipProb);
+        bucket.bySourcePrecip[src.id] = h.precipProb;
+      }
+      if (typeof h.windKph === 'number') {
+        bucket.winds.push(h.windKph);
+        bucket.bySourceWind[src.id] = h.windKph;
+      }
+      if (h.icon) bucket.icons.push(h.icon);
+    }
+  }
+
+  const allFullHours = Array.from(fullBuckets.values())
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .map((b) => ({
+      time: b.time,
+      tempC: avg(b.temps),
+      minTempC: b.temps.length ? round1(Math.min(...b.temps)) : null,
+      maxTempC: b.temps.length ? round1(Math.max(...b.temps)) : null,
+      spreadC: spread(b.temps),
+      precipProb: avg(b.precips),
+      windKph: avg(b.winds),
+      icon: mostCommon(b.icons) || 'cloudy',
+      bySource: b.bySource,
+      bySourcePrecip: b.bySourcePrecip,
+      bySourceWind: b.bySourceWind,
+    }));
+
   daily.forEach((d, idx) => {
     daypartsByDate[d.date] = buildDaypartsForDate(active, d.date, idx === 0 ? currentLocalHour : null, idx === 0);
+    hourlyByDate[d.date] = allFullHours.filter((h) => h.time.slice(0, 10) === d.date);
   });
 
   return {
@@ -582,6 +635,7 @@ export function buildConsensus(sources, enabledIds = null) {
       uvMax,
     },
     daypartsByDate,
+    hourlyByDate,
     current: {
       tempC: avg(temps),
       minTempC: temps.length ? round1(Math.min(...temps)) : null,

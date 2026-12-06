@@ -39,6 +39,7 @@ const els = {
   themeBtn: document.getElementById('theme-btn'),
   themeIcon: document.getElementById('theme-icon'),
   banner: document.getElementById('status-banner'),
+  srAnnounce: document.getElementById('sr-announce'),
   alerts: document.getElementById('alerts-section'),
   hero: document.getElementById('hero-section'),
   daypartSection: document.getElementById('daypart-section'),
@@ -46,6 +47,9 @@ const els = {
   daypartGrid: document.getElementById('daypart-grid'),
   sourcePills: document.getElementById('source-pills'),
   sourcesGrid: document.getElementById('sources-grid'),
+  hourlyHeading: document.getElementById('hourly-heading'),
+  hourlySub: document.getElementById('hourly-sub'),
+  hourlyResetBtn: document.getElementById('hourly-reset-btn'),
   metricSwitcher: document.getElementById('metric-switcher'),
   hourlyChart: document.getElementById('hourly-chart'),
   dailyTable: document.getElementById('daily-table'),
@@ -469,6 +473,7 @@ function renderDayparts(consensus = getActiveConsensus()) {
       state.daypartIndex = Number(btn.dataset.dayIdx);
       const c = getActiveConsensus();
       renderDayparts(c);
+      renderChart(c);
       renderDailyTable(c);
     });
   });
@@ -494,6 +499,9 @@ function renderDayparts(consensus = getActiveConsensus()) {
         `;
       }
 
+      const hasSwing =
+        typeof p.minTempC === 'number' && typeof p.maxTempC === 'number' && p.maxTempC - p.minTempC >= 2;
+
       return `
         <article class="daypart-card ${p.isCurrent ? 'is-current' : ''}">
           <div class="daypart-head">
@@ -507,6 +515,7 @@ function renderDayparts(consensus = getActiveConsensus()) {
             <div class="daypart-icon">${weatherIcon(p.icon)}</div>
             <div style="min-width:0">
               <div class="daypart-temp">${formatTemp(p.tempC)}</div>
+              ${hasSwing ? `<div class="daypart-swing">${formatTemp(p.minTempC, false)} – ${formatTemp(p.maxTempC)}</div>` : ''}
               <div class="daypart-cond" title="${escapeHtml(p.condition)}">${escapeHtml(p.condition)}</div>
             </div>
           </div>
@@ -570,7 +579,10 @@ function renderSources(consensus = getActiveConsensus()) {
     });
   });
 
-  els.sourcesGrid.innerHTML = data.sources
+  // Sort active sources ahead of unavailable/region-limited ones for cleaner visual grid balance
+  const sortedSources = [...data.sources].sort((a, b) => (a.status === 'ok' ? 0 : 1) - (b.status === 'ok' ? 0 : 1));
+
+  els.sourcesGrid.innerHTML = sortedSources
     .map((s) => {
       const ok = s.status === 'ok';
       const muted = !ok || !state.enabledSources.has(s.id);
@@ -632,8 +644,27 @@ function renderChart(consensus = getActiveConsensus()) {
     els.hourlyChart.innerHTML = `<div class="chart-empty">No hourly forecast data available.</div>`;
     return;
   }
+
+  const daily = consensus.daily || [];
+  const selectedDay = state.daypartIndex > 0 ? daily[state.daypartIndex] : null;
+  const dayHours = selectedDay ? consensus.hourlyByDate?.[selectedDay.date] : null;
+  const useFutureDay = Boolean(selectedDay && dayHours && dayHours.length >= 2);
+
+  if (useFutureDay) {
+    const label = formatDayName(selectedDay.date, state.daypartIndex);
+    els.hourlyHeading.textContent = `Hourly Model Spread — ${label}`;
+    els.hourlySub.textContent = `Full 24-hour model comparison for ${label} (12 AM – 11 PM).`;
+    els.hourlyResetBtn.hidden = false;
+  } else {
+    els.hourlyHeading.textContent = 'Next 24 Hours — Model Spread';
+    els.hourlySub.textContent = 'Compare hourly predictions and model uncertainty across enabled sources.';
+    els.hourlyResetBtn.hidden = true;
+  }
+
   renderHourlyChart(els.hourlyChart, {
     consensus,
+    hourlySeries: useFutureDay ? dayHours : consensus.hourly,
+    isNext24h: !useFutureDay,
     sources: state.data.sources,
     enabledIds: state.enabledSources,
     unit: state.unit,
@@ -715,8 +746,16 @@ function renderDailyTable(consensus = getActiveConsensus()) {
         })
         .join('');
 
+      const precipWord = d.icon === 'snow' ? 'snow' : d.icon === 'sleet' ? 'mix' : 'rain';
+
       return `
-        <tr data-day-idx="${idx}" class="${idx === state.daypartIndex ? 'is-selected' : ''}" title="Click to view Morning / Afternoon / Evening / Overnight breakdown">
+        <tr
+          data-day-idx="${idx}"
+          tabindex="0"
+          aria-selected="${idx === state.daypartIndex}"
+          class="${idx === state.daypartIndex ? 'is-selected' : ''}"
+          title="Select to view Morning / Afternoon / Evening / Overnight and hourly breakdown"
+        >
           <td>
             <div class="day-cell">
               <span class="day-icon">${weatherIcon(d.icon)}</span>
@@ -728,7 +767,7 @@ function renderDailyTable(consensus = getActiveConsensus()) {
               <strong>${formatTemp(d.highC, false)}</strong>
               <span class="low">${formatTemp(d.lowC, false)}</span>
             </div>
-            ${d.precipProb != null ? `<span class="precip-tag">${Math.round(d.precipProb)}% rain</span>` : ''}
+            ${d.precipProb != null ? `<span class="precip-tag">${Math.round(d.precipProb)}% ${precipWord}</span>` : ''}
           </td>
           <td><span class="spread-chip">${formatSpread(d.highSpreadC)}</span></td>
           ${cells}
@@ -737,13 +776,22 @@ function renderDailyTable(consensus = getActiveConsensus()) {
     })
     .join('');
 
+  const selectDayRow = (row) => {
+    state.daypartIndex = Number(row.dataset.dayIdx);
+    const c = getActiveConsensus();
+    renderDayparts(c);
+    renderChart(c);
+    renderDailyTable(c);
+    els.daypartSection?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
   tbody.querySelectorAll('tr[data-day-idx]').forEach((row) => {
-    row.addEventListener('click', () => {
-      state.daypartIndex = Number(row.dataset.dayIdx);
-      const c = getActiveConsensus();
-      renderDayparts(c);
-      renderDailyTable(c);
-      els.daypartSection?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    row.addEventListener('click', () => selectDayRow(row));
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectDayRow(row);
+      }
     });
   });
 }
@@ -815,6 +863,8 @@ function buildDemoData(city) {
 
 async function loadLocation(loc, { forceRefresh = false } = {}) {
   const seq = ++state.loadSeq;
+  const isNewCity = !state.currentLocation || locationKey(state.currentLocation) !== locationKey(loc);
+  if (isNewCity) state.daypartIndex = 0;
   state.currentLocation = loc;
   localStorage.setItem('skyblend_last_location', JSON.stringify(loc));
   syncUrl(loc);
@@ -845,6 +895,8 @@ async function loadLocation(loc, { forceRefresh = false } = {}) {
           renderAll();
         },
       );
+    } else if (els.srAnnounce) {
+      els.srAnnounce.textContent = `Loaded weather for ${payload.location.name}: ${formatTemp(payload.consensus.current.tempC)}, ${payload.consensus.current.condition}.`;
     }
     renderAll();
   } catch (err) {
@@ -990,6 +1042,14 @@ els.refreshBtn.addEventListener('click', () => {
   if (state.currentLocation) {
     loadLocation(state.currentLocation, { forceRefresh: true });
   }
+});
+
+els.hourlyResetBtn.addEventListener('click', () => {
+  state.daypartIndex = 0;
+  const c = getActiveConsensus();
+  renderDayparts(c);
+  renderChart(c);
+  renderDailyTable(c);
 });
 
 els.metricSwitcher.querySelectorAll('button').forEach((btn) => {
