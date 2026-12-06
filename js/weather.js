@@ -43,6 +43,7 @@ const OPEN_METEO_MODELS = [
   {
     id: 'ecmwf',
     name: 'ECMWF IFS',
+    shortName: 'ECMWF',
     provider: 'European Centre (via Open-Meteo)',
     description: 'High-resolution European global model widely regarded for medium-range accuracy.',
     color: '#3b82f6',
@@ -53,6 +54,7 @@ const OPEN_METEO_MODELS = [
   {
     id: 'gfs',
     name: 'NOAA GFS',
+    shortName: 'GFS',
     provider: 'US Global Forecast System (via Open-Meteo)',
     description: 'US National Weather Service global numerical model updated every 6 hours.',
     color: '#f59e0b',
@@ -63,6 +65,7 @@ const OPEN_METEO_MODELS = [
   {
     id: 'metno',
     name: 'MET Norway',
+    shortName: 'MET No.',
     provider: 'Norwegian Met Institute (via Open-Meteo)',
     description: 'Nordic high-resolution model (Yr.no) blended with global forecasts.',
     color: '#8b5cf6',
@@ -73,6 +76,7 @@ const OPEN_METEO_MODELS = [
   {
     id: 'icon',
     name: 'DWD ICON',
+    shortName: 'ICON',
     provider: 'German Weather Service (via Open-Meteo)',
     description: 'German Meteorological Service global icosahedral model strong on European & synoptic systems.',
     color: '#10b981',
@@ -178,6 +182,20 @@ async function fetchOpenMeteoModel(config, lat, lon) {
       });
     }
 
+    // Keep first 72 hours (starting from 00:00 today) for Morning/Afternoon/Evening/Overnight breakdowns
+    const hourlyFull = [];
+    for (let i = 0; i < Math.min(72, hourlyTimes.length); i++) {
+      const hCond = wmoToCondition(data.hourly.weather_code?.[i]);
+      hourlyFull.push({
+        time: hourlyTimes[i],
+        tempC: round1(data.hourly.temperature_2m?.[i]),
+        precipProb: round1(data.hourly.precipitation_probability?.[i]),
+        windKph: round1(data.hourly.wind_speed_10m?.[i]),
+        icon: hCond.icon,
+        condition: hCond.label,
+      });
+    }
+
     const daily = (data.daily?.time || []).map((date, i) => {
       const dCond = wmoToCondition(data.daily.weather_code?.[i]);
       return {
@@ -209,6 +227,7 @@ async function fetchOpenMeteoModel(config, lat, lon) {
         icon: cond.icon,
       },
       hourly,
+      hourlyFull,
       daily,
     };
   } catch (err) {
@@ -225,6 +244,7 @@ async function fetchNws(lat, lon) {
   const meta = {
     id: 'nws',
     name: 'National Weather Service',
+    shortName: 'NWS',
     provider: 'NOAA / weather.gov',
     description: 'Official US government human-curated & blend forecast from local NWS offices.',
     color: '#ef4444',
@@ -266,7 +286,7 @@ async function fetchNws(lat, lon) {
 
     const first = periods[0];
     const firstCond = nwsTextToCondition(first.shortForecast);
-    const hourly = periods.slice(0, 24).map((p) => {
+    const mapPeriod = (p) => {
       const c = nwsTextToCondition(p.shortForecast);
       return {
         time: p.startTime.slice(0, 16),
@@ -276,7 +296,9 @@ async function fetchNws(lat, lon) {
         icon: c.icon,
         condition: c.label,
       };
-    });
+    };
+    const hourly = periods.slice(0, 24).map(mapPeriod);
+    const hourlyFull = periods.slice(0, 72).map(mapPeriod);
 
     const dailyMap = new Map();
     for (const p of dailyData?.properties?.periods || []) {
@@ -317,6 +339,7 @@ async function fetchNws(lat, lon) {
         icon: firstCond.icon,
       },
       hourly,
+      hourlyFull,
       daily: Array.from(dailyMap.values()).slice(0, 7),
     };
   } catch (err) {
@@ -353,6 +376,78 @@ async function fetchNwsAlerts(lat, lon) {
   } catch {
     return [];
   }
+}
+
+function addDays(dateStr, days) {
+  const d = new Date(`${dateStr}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function buildDaypartsForDate(activeSources, dateStr, currentLocalHour = null, isToday = false) {
+  const nextDate = addDays(dateStr, 1);
+  const periods = [
+    { id: 'morning', label: 'Morning', range: '6 AM – 12 PM', date: dateStr, startH: 6, endH: 11 },
+    { id: 'afternoon', label: 'Afternoon', range: '12 PM – 6 PM', date: dateStr, startH: 12, endH: 17 },
+    { id: 'evening', label: 'Evening', range: '6 PM – 12 AM', date: dateStr, startH: 18, endH: 23 },
+    { id: 'overnight', label: 'Overnight', range: '12 AM – 6 AM', date: nextDate, startH: 0, endH: 5 },
+  ];
+
+  return periods.map((p) => {
+    const perSourceMeans = [];
+    const allTemps = [];
+    const allPrecips = [];
+    const allWinds = [];
+    const allIcons = [];
+    const allConditions = [];
+
+    for (const src of activeSources) {
+      const list = src.hourlyFull || src.hourly || [];
+      const matching = list.filter((h) => {
+        if (!h.time || h.time.slice(0, 10) !== p.date) return false;
+        const hr = Number(h.time.slice(11, 13));
+        return hr >= p.startH && hr <= p.endH;
+      });
+      if (matching.length === 0) continue;
+
+      const sTemps = matching.map((h) => h.tempC).filter((v) => typeof v === 'number');
+      if (sTemps.length) {
+        perSourceMeans.push(sTemps.reduce((a, b) => a + b, 0) / sTemps.length);
+        allTemps.push(...sTemps);
+      }
+      const sPrecips = matching.map((h) => h.precipProb).filter((v) => typeof v === 'number');
+      if (sPrecips.length) allPrecips.push(Math.max(...sPrecips));
+      const sWinds = matching.map((h) => h.windKph).filter((v) => typeof v === 'number');
+      if (sWinds.length) allWinds.push(sWinds.reduce((a, b) => a + b, 0) / sWinds.length);
+      matching.forEach((h) => {
+        if (h.icon) allIcons.push(h.icon);
+        if (h.condition) allConditions.push(h.condition);
+      });
+    }
+
+    const icon = mostCommon(allIcons) || 'cloudy';
+    const isCurrent =
+      isToday &&
+      currentLocalHour != null &&
+      ((p.date === dateStr && currentLocalHour >= p.startH && currentLocalHour <= p.endH) ||
+        (p.id === 'overnight' && currentLocalHour >= 0 && currentLocalHour <= 5));
+
+    return {
+      id: p.id,
+      label: p.label,
+      range: p.range,
+      isCurrent,
+      hasData: allTemps.length > 0,
+      tempC: avg(perSourceMeans),
+      minTempC: allTemps.length ? round1(Math.min(...allTemps)) : null,
+      maxTempC: allTemps.length ? round1(Math.max(...allTemps)) : null,
+      spreadC: spread(perSourceMeans),
+      precipProb: avg(allPrecips),
+      windKph: avg(allWinds),
+      icon,
+      condition: mostCommon(allConditions) || 'Cloudy',
+    };
+  });
 }
 
 export function buildConsensus(sources, enabledIds = null) {
@@ -461,9 +556,17 @@ export function buildConsensus(sources, enabledIds = null) {
     }));
 
   const todayFirst = daily[0] || null;
+  const tomorrowSecond = daily[1] || null;
   const sunrise = active.map((s) => s.daily?.[0]?.sunrise).find(Boolean) || null;
   const sunset = active.map((s) => s.daily?.[0]?.sunset).find(Boolean) || null;
   const uvMax = avg(active.map((s) => s.daily?.[0]?.uvMax));
+
+  const nowTimeStr = hourly[0]?.time || active[0]?.updatedAt || '';
+  const currentLocalHour = nowTimeStr.length >= 13 ? Number(nowTimeStr.slice(11, 13)) : null;
+  const dayparts = {
+    today: todayFirst ? buildDaypartsForDate(active, todayFirst.date, currentLocalHour, true) : [],
+    tomorrow: tomorrowSecond ? buildDaypartsForDate(active, tomorrowSecond.date, null, false) : [],
+  };
 
   return {
     sourceCount: active.length,
@@ -478,6 +581,7 @@ export function buildConsensus(sources, enabledIds = null) {
       sunset,
       uvMax,
     },
+    dayparts,
     current: {
       tempC: avg(temps),
       minTempC: temps.length ? round1(Math.min(...temps)) : null,

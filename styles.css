@@ -766,6 +766,110 @@ body {
   flex-shrink: 0;
 }
 
+/* Daypart Breakdown (Morning / Afternoon / Evening / Overnight) */
+.daypart-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+@media (max-width: 780px) {
+  .daypart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.7rem;
+  }
+}
+
+.daypart-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 0.9rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.daypart-card.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.daypart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.daypart-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.daypart-range {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.now-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+
+.daypart-main {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.daypart-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.daypart-temp {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.daypart-cond {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daypart-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.daypart-precip {
+  color: var(--precip-text);
+  font-weight: 600;
+}
+
 /* Source cards */
 .sources-grid {
   display: grid;
@@ -1033,27 +1137,39 @@ body {
 
 .forecast-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 0.86rem;
-  min-width: 560px;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .forecast-table th,
 .forecast-table td {
-  padding: 0.7rem 0.65rem;
+  padding: 0.68rem 0.55rem;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
+  overflow: hidden;
 }
 
 .forecast-table th {
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
   font-weight: 600;
   background: var(--surface);
+  white-space: nowrap;
+}
+
+.th-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Sticky Day column on mobile horizontal scroll */

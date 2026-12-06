@@ -77,6 +77,20 @@
         <div class="skeleton hero-skeleton">Loading multi-source forecast…</div>
       </section>
 
+      <section class="panel" aria-labelledby="daypart-heading">
+        <div class="panel-head">
+          <div>
+            <h2 id="daypart-heading">Daypart Breakdown</h2>
+            <p class="panel-sub">Morning, afternoon, evening, and overnight consensus for trip &amp; daily planning.</p>
+          </div>
+          <div class="segmented" id="daypart-switcher" role="group" aria-label="Select day">
+            <button type="button" class="seg-btn" data-day="today" aria-pressed="true">Today</button>
+            <button type="button" class="seg-btn" data-day="tomorrow" aria-pressed="false">Tomorrow</button>
+          </div>
+        </div>
+        <div class="daypart-grid" id="daypart-grid"></div>
+      </section>
+
       <section class="panel" aria-labelledby="sources-heading">
         <div class="panel-head">
           <div>
@@ -112,6 +126,7 @@
         </div>
         <div class="table-scroll">
           <table class="forecast-table" id="daily-table">
+            <colgroup></colgroup>
             <thead></thead>
             <tbody></tbody>
           </table>
