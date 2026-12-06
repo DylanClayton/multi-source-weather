@@ -2,7 +2,7 @@
  * Browser-direct multi-source weather fetcher for GitHub Pages (100% static, no backend).
  * Fetches CORS-friendly, no-API-key sources in parallel:
  *   - ECMWF IFS, NOAA GFS, MET Norway, DWD ICON via Open-Meteo
- *   - Official US National Weather Service via api.weather.gov
+ *   - Official US National Weather Service forecast + active alerts via api.weather.gov
  */
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -44,33 +44,41 @@ const OPEN_METEO_MODELS = [
     id: 'ecmwf',
     name: 'ECMWF IFS',
     provider: 'European Centre (via Open-Meteo)',
+    description: 'High-resolution European global model widely regarded for medium-range accuracy.',
     color: '#3b82f6',
     model: 'ecmwf_ifs025',
     coverage: 'Global',
+    url: 'https://www.ecmwf.int/',
   },
   {
     id: 'gfs',
     name: 'NOAA GFS',
     provider: 'US Global Forecast System (via Open-Meteo)',
+    description: 'US National Weather Service global numerical model updated every 6 hours.',
     color: '#f59e0b',
     model: 'gfs_seamless',
     coverage: 'Global',
+    url: 'https://www.ncei.noaa.gov/products/weather-climate-models/global-forecast',
   },
   {
     id: 'metno',
     name: 'MET Norway',
     provider: 'Norwegian Met Institute (via Open-Meteo)',
+    description: 'Nordic high-resolution model (Yr.no) blended with global forecasts.',
     color: '#8b5cf6',
     model: 'metno_seamless',
     coverage: 'Nordic / Global',
+    url: 'https://www.yr.no/',
   },
   {
     id: 'icon',
     name: 'DWD ICON',
     provider: 'German Weather Service (via Open-Meteo)',
+    description: 'German Meteorological Service global icosahedral model strong on European & synoptic systems.',
     color: '#10b981',
     model: 'icon_seamless',
     coverage: 'Global',
+    url: 'https://www.dwd.de/',
   },
 ];
 
@@ -215,8 +223,10 @@ async function fetchNws(lat, lon) {
     id: 'nws',
     name: 'National Weather Service',
     provider: 'NOAA / weather.gov',
+    description: 'Official US government human-curated & blend forecast from local NWS offices.',
     color: '#ef4444',
     coverage: 'US Only',
+    url: 'https://www.weather.gov/',
   };
   const started = performance.now();
   try {
@@ -316,11 +326,37 @@ async function fetchNws(lat, lon) {
   }
 }
 
-export function buildConsensus(sources) {
-  const active = sources.filter((s) => s.status === 'ok' && s.current);
+async function fetchNwsAlerts(lat, lon) {
+  try {
+    const res = await fetch(`https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`, {
+      headers: { Accept: 'application/geo+json' },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.features || []).slice(0, 5).map((f) => {
+      const p = f.properties || {};
+      return {
+        id: f.id || p.id,
+        event: p.event || 'Weather Alert',
+        severity: (p.severity || 'Unknown').toLowerCase(),
+        headline: p.headline || p.event || 'Active weather advisory',
+        description: p.description || '',
+        instruction: p.instruction || '',
+        expires: p.expires || p.ends || '',
+        sender: p.senderName || 'National Weather Service',
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function buildConsensus(sources, enabledIds = null) {
+  const active = sources.filter((s) => s.status === 'ok' && s.current && (!enabledIds || enabledIds.has(s.id)));
   if (active.length === 0) return null;
 
-  const temps = active.map((s) => s.current.tempC);
+  const temps = active.map((s) => s.current.tempC).filter((v) => typeof v === 'number');
   const tempSpreadC = spread(temps);
   const agreement =
     active.length < 2
@@ -334,20 +370,42 @@ export function buildConsensus(sources) {
   const icon = mostCommon(active.map((s) => s.current.icon)) || 'cloudy';
   const matchingSource = active.find((s) => s.current.icon === icon) || active[0];
 
+  // Identify warmest & coolest active source
+  const sortedByTemp = [...active]
+    .filter((s) => typeof s.current.tempC === 'number')
+    .sort((a, b) => a.current.tempC - b.current.tempC);
+  const coolestSource = sortedByTemp[0] || null;
+  const warmestSource = sortedByTemp[sortedByTemp.length - 1] || null;
+
   const hourlyBuckets = new Map();
   for (const src of active) {
     for (const h of src.hourly || []) {
       const key = h.time.slice(0, 13);
       if (!hourlyBuckets.has(key)) {
-        hourlyBuckets.set(key, { time: h.time, temps: [], precips: [], winds: [], icons: [], bySource: {} });
+        hourlyBuckets.set(key, {
+          time: h.time,
+          temps: [],
+          precips: [],
+          winds: [],
+          icons: [],
+          bySource: {},
+          bySourcePrecip: {},
+          bySourceWind: {},
+        });
       }
       const bucket = hourlyBuckets.get(key);
       if (typeof h.tempC === 'number') {
         bucket.temps.push(h.tempC);
         bucket.bySource[src.id] = h.tempC;
       }
-      if (typeof h.precipProb === 'number') bucket.precips.push(h.precipProb);
-      if (typeof h.windKph === 'number') bucket.winds.push(h.windKph);
+      if (typeof h.precipProb === 'number') {
+        bucket.precips.push(h.precipProb);
+        bucket.bySourcePrecip[src.id] = h.precipProb;
+      }
+      if (typeof h.windKph === 'number') {
+        bucket.winds.push(h.windKph);
+        bucket.bySourceWind[src.id] = h.windKph;
+      }
       if (h.icon) bucket.icons.push(h.icon);
     }
   }
@@ -365,6 +423,8 @@ export function buildConsensus(sources) {
       windKph: avg(b.winds),
       icon: mostCommon(b.icons) || 'cloudy',
       bySource: b.bySource,
+      bySourcePrecip: b.bySourcePrecip,
+      bySourceWind: b.bySourceWind,
     }));
 
   const dailyBuckets = new Map();
@@ -401,10 +461,12 @@ export function buildConsensus(sources) {
     sourceCount: active.length,
     agreement,
     tempSpreadC,
+    warmestSource: warmestSource ? { id: warmestSource.id, name: warmestSource.name, tempC: warmestSource.current.tempC } : null,
+    coolestSource: coolestSource ? { id: coolestSource.id, name: coolestSource.name, tempC: coolestSource.current.tempC } : null,
     current: {
       tempC: avg(temps),
-      minTempC: round1(Math.min(...temps)),
-      maxTempC: round1(Math.max(...temps)),
+      minTempC: temps.length ? round1(Math.min(...temps)) : null,
+      maxTempC: temps.length ? round1(Math.max(...temps)) : null,
       feelsLikeC: avg(active.map((s) => s.current.feelsLikeC)),
       windKph: avg(active.map((s) => s.current.windKph)),
       humidity: avg(active.map((s) => s.current.humidity)),
@@ -417,10 +479,10 @@ export function buildConsensus(sources) {
   };
 }
 
-export async function getMultiSourceWeather({ lat, lon, name = '', region = '' }) {
+export async function getMultiSourceWeather({ lat, lon, name = '', region = '', forceRefresh = false }) {
   const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
   const cached = cache.get(key);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return {
       ...cached.payload,
       location: { ...cached.payload.location, name: name || cached.payload.location.name, region: region || cached.payload.location.region },
@@ -428,12 +490,13 @@ export async function getMultiSourceWeather({ lat, lon, name = '', region = '' }
     };
   }
 
-  const [ecmwf, gfs, metno, icon, nws] = await Promise.all([
+  const [ecmwf, gfs, metno, icon, nws, alerts] = await Promise.all([
     fetchOpenMeteoModel(OPEN_METEO_MODELS[0], lat, lon),
     fetchOpenMeteoModel(OPEN_METEO_MODELS[1], lat, lon),
     fetchOpenMeteoModel(OPEN_METEO_MODELS[2], lat, lon),
     fetchOpenMeteoModel(OPEN_METEO_MODELS[3], lat, lon),
     fetchNws(lat, lon),
+    fetchNwsAlerts(lat, lon),
   ]);
 
   const sources = [ecmwf, gfs, nws, metno, icon];
@@ -448,6 +511,7 @@ export async function getMultiSourceWeather({ lat, lon, name = '', region = '' }
     },
     fetchedAt: new Date().toISOString(),
     cached: false,
+    alerts,
     consensus,
     sources,
   };

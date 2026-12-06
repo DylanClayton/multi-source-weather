@@ -1,15 +1,28 @@
 import { weatherIcon } from './icons.js';
 import { renderHourlyChart } from './chart.js';
 import { POPULAR_CITIES, searchLocations } from './geocode.js';
-import { getMultiSourceWeather } from './weather.js';
+import { buildConsensus, getMultiSourceWeather } from './weather.js';
+
+function loadJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 const state = {
   unit: localStorage.getItem('skyblend_unit') || 'F',
   theme: localStorage.getItem('skyblend_theme') || 'system',
+  metric: 'temp',
+  favorites: loadJsonStorage('skyblend_favorites', []),
   cities: POPULAR_CITIES,
   currentLocation: null,
   data: null,
   enabledSources: new Set(['ecmwf', 'gfs', 'nws', 'metno', 'icon']),
+  searchResults: [],
+  searchHighlight: -1,
 };
 
 const els = {
@@ -18,17 +31,91 @@ const els = {
   searchResults: document.getElementById('search-results'),
   searchForm: document.getElementById('search-form'),
   geoBtn: document.getElementById('geo-btn'),
+  refreshBtn: document.getElementById('refresh-btn'),
   unitF: document.getElementById('unit-f'),
   unitC: document.getElementById('unit-c'),
   themeBtn: document.getElementById('theme-btn'),
   themeIcon: document.getElementById('theme-icon'),
   banner: document.getElementById('status-banner'),
+  alerts: document.getElementById('alerts-section'),
   hero: document.getElementById('hero-section'),
   sourcePills: document.getElementById('source-pills'),
   sourcesGrid: document.getElementById('sources-grid'),
+  metricSwitcher: document.getElementById('metric-switcher'),
   hourlyChart: document.getElementById('hourly-chart'),
   dailyTable: document.getElementById('daily-table'),
 };
+
+function locationKey(loc) {
+  return `${Number(loc.lat).toFixed(2)},${Number(loc.lon).toFixed(2)}`;
+}
+
+function isFavorite(loc) {
+  if (!loc) return false;
+  const k = locationKey(loc);
+  return state.favorites.some((f) => locationKey(f) === k);
+}
+
+function toggleFavorite(loc) {
+  if (!loc) return;
+  const k = locationKey(loc);
+  if (isFavorite(loc)) {
+    state.favorites = state.favorites.filter((f) => locationKey(f) !== k);
+  } else {
+    state.favorites = [
+      {
+        name: loc.name,
+        admin1: loc.admin1 || '',
+        country: loc.country || '',
+        lat: loc.lat,
+        lon: loc.lon,
+      },
+      ...state.favorites,
+    ].slice(0, 8);
+  }
+  localStorage.setItem('skyblend_favorites', JSON.stringify(state.favorites));
+  renderQuickCities();
+  renderHero();
+}
+
+function syncUrl(loc) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('city', loc.name);
+    url.searchParams.set('lat', Number(loc.lat).toFixed(4));
+    url.searchParams.set('lon', Number(loc.lon).toFixed(4));
+    const region = [loc.admin1, loc.country].filter(Boolean).join(', ');
+    if (region) url.searchParams.set('region', region);
+    else url.searchParams.delete('region');
+    window.history.replaceState({}, '', url);
+  } catch {
+    // ignore in restricted contexts
+  }
+}
+
+function getInitialLocation() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const lat = Number(params.get('lat'));
+    const lon = Number(params.get('lon'));
+    const city = params.get('city');
+    if (city && !Number.isNaN(lat) && !Number.isNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      return { name: city, admin1: '', country: params.get('region') || '', lat, lon };
+    }
+  } catch {
+    // ignore
+  }
+  const saved = loadJsonStorage('skyblend_last_location', null);
+  if (saved && typeof saved.lat === 'number' && typeof saved.lon === 'number') {
+    return saved;
+  }
+  return state.cities[0];
+}
+
+function getActiveConsensus() {
+  if (!state.data?.sources) return null;
+  return buildConsensus(state.data.sources, state.enabledSources);
+}
 
 function formatTemp(tempC, withUnit = true) {
   if (typeof tempC !== 'number' || Number.isNaN(tempC)) return '—';
@@ -62,6 +149,24 @@ function formatDayName(dateStr, idx) {
   return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
+function formatFetchedTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const d = new Date(isoStr);
+    return `Updated ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  } catch {
+    return '';
+  }
+}
+
+function escapeHtml(str = '') {
+  return String(str)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
 function applyTheme() {
   if (state.theme === 'system') {
     document.documentElement.removeAttribute('data-theme');
@@ -77,8 +182,14 @@ function applyUnitButtons() {
   els.unitC.setAttribute('aria-pressed', String(state.unit === 'C'));
 }
 
+function applyMetricButtons() {
+  els.metricSwitcher.querySelectorAll('button').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.metric === state.metric));
+  });
+}
+
 function showBanner(message, actionLabel = null, onAction = null) {
-  els.banner.innerHTML = `<span>${message}</span>`;
+  els.banner.innerHTML = `<span>${escapeHtml(message)}</span>`;
   if (actionLabel && onAction) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -94,35 +205,107 @@ function hideBanner() {
 }
 
 function renderQuickCities() {
-  els.quickCities.innerHTML = state.cities
-    .map((c) => {
-      const isActive = state.currentLocation && state.currentLocation.name === c.name;
-      return `<button type="button" class="city-chip ${isActive ? 'active' : ''}" data-city="${c.name}">${c.name}</button>`;
+  const favKeys = new Set(state.favorites.map(locationKey));
+  const combined = [
+    ...state.favorites.map((c) => ({ ...c, _fav: true })),
+    ...state.cities.filter((c) => !favKeys.has(locationKey(c))).map((c) => ({ ...c, _fav: false })),
+  ];
+
+  const activeKey = state.currentLocation ? locationKey(state.currentLocation) : null;
+
+  els.quickCities.innerHTML = combined
+    .map((c, i) => {
+      const isActive = activeKey && locationKey(c) === activeKey;
+      return `
+        <button type="button" class="city-chip ${isActive ? 'active' : ''}" data-idx="${i}">
+          ${c._fav ? '<span class="star-mark" aria-hidden="true">★</span>' : ''}
+          ${escapeHtml(c.name)}
+        </button>
+      `;
     })
     .join('');
 
   els.quickCities.querySelectorAll('.city-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const city = state.cities.find((c) => c.name === btn.dataset.city);
+      const city = combined[Number(btn.dataset.idx)];
       if (city) loadLocation(city);
     });
   });
 }
 
+function renderAlerts() {
+  const alerts = state.data?.alerts || [];
+  if (alerts.length === 0) {
+    els.alerts.hidden = true;
+    els.alerts.innerHTML = '';
+    return;
+  }
+
+  els.alerts.innerHTML = alerts
+    .map(
+      (a) => `
+      <details class="alert-item ${escapeHtml(a.severity)}">
+        <summary>
+          <span>⚠ ${escapeHtml(a.event)} — ${escapeHtml(a.headline)}</span>
+          <span class="alert-badge">${escapeHtml(a.severity)}</span>
+        </summary>
+        <div class="alert-body">
+          <div class="alert-meta">${escapeHtml(a.sender)}${a.expires ? ` · Until ${new Date(a.expires).toLocaleString()}` : ''}</div>
+          ${escapeHtml(a.description)}
+          ${a.instruction ? `\n\n<strong>Recommended action:</strong>\n${escapeHtml(a.instruction)}` : ''}
+        </div>
+      </details>
+    `,
+    )
+    .join('');
+  els.alerts.hidden = false;
+}
+
+function buildTakeaway(consensus) {
+  const parts = [];
+  const hourly = consensus.hourly || [];
+  const peakRain = hourly.reduce(
+    (best, h) => (typeof h.precipProb === 'number' && h.precipProb > (best?.precipProb ?? -1) ? h : best),
+    null,
+  );
+  if (peakRain && peakRain.precipProb >= 35) {
+    const hr = Number(peakRain.time.slice(11, 13));
+    const hrLabel = `${hr % 12 || 12} ${hr >= 12 ? 'PM' : 'AM'}`;
+    parts.push(`Rain chance peaks around ${hrLabel} (${Math.round(peakRain.precipProb)}%)`);
+  } else {
+    parts.push('Low precipitation chance over the next 24 hours');
+  }
+
+  if (consensus.sourceCount >= 2 && consensus.warmestSource && consensus.coolestSource && consensus.warmestSource.id !== consensus.coolestSource.id) {
+    parts.push(
+      `Warmest: ${consensus.warmestSource.name} (${formatTemp(consensus.warmestSource.tempC)}) · Coolest: ${consensus.coolestSource.name} (${formatTemp(consensus.coolestSource.tempC)})`,
+    );
+  }
+  return parts.join(' · ');
+}
+
 function renderHero() {
   const { data } = state;
-  if (!data || !data.consensus) {
+  const consensus = getActiveConsensus();
+  if (!data || !consensus) {
+    els.hero.dataset.condition = 'cloudy';
     els.hero.innerHTML = `
       <div>
-        <h1>${data?.location?.name || 'Weather Unavailable'}</h1>
-        <p class="hero-region">Could not retrieve live weather from upstream providers.</p>
+        <h1>${escapeHtml(data?.location?.name || 'Weather Unavailable')}</h1>
+        <p class="hero-region">${
+          data?.sources?.some((s) => s.status === 'ok')
+            ? 'Enable at least one weather source below to compute the consensus.'
+            : 'Could not retrieve live weather from upstream providers.'
+        }</p>
       </div>
     `;
     return;
   }
 
-  const { location, consensus } = data;
+  const { location } = data;
   const cur = consensus.current;
+  els.hero.dataset.condition = cur.icon || 'partly-cloudy';
+
   const agreementLabel = {
     high: `High Agreement (${formatSpread(consensus.tempSpreadC)})`,
     moderate: `Moderate Spread (${formatSpread(consensus.tempSpreadC)})`,
@@ -130,25 +313,32 @@ function renderHero() {
     single: 'Single Active Source',
   }[consensus.agreement];
 
+  const fav = isFavorite(state.currentLocation);
+  const takeaway = buildTakeaway(consensus);
+
   els.hero.innerHTML = `
     <div>
       <div class="hero-location">
-        <h1>${location.name}</h1>
-        ${location.region ? `<span class="hero-region">${location.region}</span>` : ''}
+        <h1>${escapeHtml(location.name)}</h1>
+        <button type="button" id="fav-toggle-btn" class="fav-btn" aria-pressed="${fav}" title="${fav ? 'Remove from saved cities' : 'Save city'}">
+          ${fav ? '★ Saved' : '☆ Save'}
+        </button>
+        ${location.region ? `<span class="hero-region">${escapeHtml(location.region)}</span>` : ''}
       </div>
       <div class="hero-main">
         <div class="hero-icon">${weatherIcon(cur.icon)}</div>
         <div>
           <div class="hero-temp">${formatTemp(cur.tempC)}</div>
-          <div class="hero-cond">${cur.condition}</div>
+          <div class="hero-cond">${escapeHtml(cur.condition)}</div>
           <div class="hero-range">
-            Blended across ${consensus.sourceCount} source${consensus.sourceCount === 1 ? '' : 's'}
+            Blended across ${consensus.sourceCount} active source${consensus.sourceCount === 1 ? '' : 's'}
             · Range ${formatTemp(cur.minTempC, false)} – ${formatTemp(cur.maxTempC)}
           </div>
         </div>
       </div>
-      <div style="margin-top: 0.9rem;">
+      <div class="hero-meta-row">
         <span class="agreement-pill ${consensus.agreement}">${agreementLabel}</span>
+        ${data.fetchedAt ? `<span class="updated-tag">${formatFetchedTime(data.fetchedAt)}${data.cached ? ' (cached)' : ''}</span>` : ''}
       </div>
     </div>
 
@@ -170,14 +360,23 @@ function renderHero() {
         <strong>${cur.precipProb != null ? `${Math.round(cur.precipProb)}%` : '—'}</strong>
       </div>
     </div>
+
+    <div class="takeaway-strip">
+      <strong>Takeaway:</strong> <span>${escapeHtml(takeaway)}</span>
+    </div>
   `;
+
+  document.getElementById('fav-toggle-btn')?.addEventListener('click', () => {
+    toggleFavorite(state.currentLocation);
+  });
 }
 
 function renderSources() {
   const { data } = state;
   if (!data) return;
 
-  const consensusTemp = data.consensus?.current?.tempC ?? null;
+  const consensus = getActiveConsensus();
+  const consensusTemp = consensus?.current?.tempC ?? null;
 
   els.sourcePills.innerHTML = data.sources
     .map((s) => {
@@ -193,7 +392,7 @@ function renderSources() {
           title="${ok ? `Toggle ${s.name}` : s.error || 'Unavailable'}"
         >
           <span class="dot" style="background:${s.color}"></span>
-          ${s.name}
+          ${escapeHtml(s.name)}
         </button>
       `;
     })
@@ -207,6 +406,8 @@ function renderSources() {
       } else {
         state.enabledSources.add(id);
       }
+      // Recalculate and update the entire dashboard including Hero Consensus
+      renderHero();
       renderSources();
       renderChart();
       renderDailyTable();
@@ -217,17 +418,22 @@ function renderSources() {
     .map((s) => {
       const ok = s.status === 'ok';
       const muted = !ok || !state.enabledSources.has(s.id);
+      const nameHtml = s.url
+        ? `<a href="${s.url}" target="_blank" rel="noreferrer">${escapeHtml(s.name)} ↗</a>`
+        : escapeHtml(s.name);
+
       if (!ok) {
         return `
           <article class="source-card muted" style="--src-color:${s.color}">
             <div class="source-card-head">
               <div>
-                <div class="source-name">${s.name}</div>
-                <div class="source-provider">${s.provider}</div>
+                <div class="source-name">${nameHtml}</div>
+                <div class="source-provider">${escapeHtml(s.provider)}</div>
               </div>
               <span class="delta-badge">${s.status === 'unsupported' ? 'US Only' : 'Unavailable'}</span>
             </div>
-            <div class="source-unavailable">${s.error || 'Source currently unavailable.'}</div>
+            ${s.description ? `<p class="source-desc">${escapeHtml(s.description)}</p>` : ''}
+            <div class="source-unavailable">${escapeHtml(s.error || 'Source currently unavailable.')}</div>
           </article>
         `;
       }
@@ -237,16 +443,17 @@ function renderSources() {
         <article class="source-card ${muted ? 'muted' : ''}" style="--src-color:${s.color}">
           <div class="source-card-head">
             <div>
-              <div class="source-name">${s.name}</div>
-              <div class="source-provider">${s.provider}</div>
+              <div class="source-name">${nameHtml}</div>
+              <div class="source-provider">${escapeHtml(s.provider)}</div>
             </div>
-            <span class="delta-badge" title="Difference from multi-source average">${formatDelta(delta)}</span>
+            <span class="delta-badge" title="Difference from active consensus average">${formatDelta(delta)}</span>
           </div>
+          ${s.description ? `<p class="source-desc">${escapeHtml(s.description)}</p>` : ''}
           <div class="source-temp-row">
             <div class="source-icon">${weatherIcon(s.current.icon)}</div>
             <div>
               <div class="source-temp">${formatTemp(s.current.tempC)}</div>
-              <div class="source-cond">${s.current.condition}</div>
+              <div class="source-cond">${escapeHtml(s.current.condition)}</div>
             </div>
           </div>
           <div class="source-stats">
@@ -255,7 +462,7 @@ function renderSources() {
             <div><span>Precip</span><strong>${s.current.precipProb != null ? `${Math.round(s.current.precipProb)}%` : '—'}</strong></div>
           </div>
           <div class="source-footer">
-            <span>${s.coverage}</span>
+            <span>${escapeHtml(s.coverage)}</span>
             <span>${s.latencyMs ? `${s.latencyMs} ms` : 'Live'}</span>
           </div>
         </article>
@@ -265,23 +472,27 @@ function renderSources() {
 }
 
 function renderChart() {
-  if (!state.data?.consensus) {
+  const consensus = getActiveConsensus();
+  if (!consensus) {
     els.hourlyChart.innerHTML = `<div class="chart-empty">No hourly forecast data available.</div>`;
     return;
   }
   renderHourlyChart(els.hourlyChart, {
-    consensus: state.data.consensus,
+    consensus,
     sources: state.data.sources,
     enabledIds: state.enabledSources,
     unit: state.unit,
+    metric: state.metric,
     formatTemp,
+    formatWind,
   });
 }
 
 function renderDailyTable() {
   const thead = els.dailyTable.querySelector('thead');
   const tbody = els.dailyTable.querySelector('tbody');
-  const daily = state.data?.consensus?.daily || [];
+  const consensus = getActiveConsensus();
+  const daily = consensus?.daily || [];
 
   if (daily.length === 0) {
     thead.innerHTML = '';
@@ -297,19 +508,30 @@ function renderDailyTable() {
       <th>Consensus</th>
       <th>Spread</th>
       ${activeSources
-        .map((s) => `<th><span class="dot" style="background:${s.color};margin-right:6px"></span>${s.name}</th>`)
+        .map((s) => `<th><span class="dot" style="background:${s.color};margin-right:6px"></span>${escapeHtml(s.name)}</th>`)
         .join('')}
     </tr>
   `;
 
   tbody.innerHTML = daily
     .map((d, idx) => {
+      const highs = activeSources
+        .map((s) => d.bySource?.[s.id]?.highC)
+        .filter((v) => typeof v === 'number');
+      const maxHigh = highs.length >= 2 ? Math.max(...highs) : null;
+      const minHigh = highs.length >= 2 ? Math.min(...highs) : null;
+
       const cells = activeSources
         .map((s) => {
           const entry = d.bySource?.[s.id];
           if (!entry) return `<td class="muted">—</td>`;
+          let cls = '';
+          if (maxHigh != null && minHigh != null && maxHigh - minHigh >= 1.5) {
+            if (entry.highC === maxHigh) cls = 'cell-warm';
+            else if (entry.highC === minHigh) cls = 'cell-cool';
+          }
           return `
-            <td>
+            <td class="${cls}" title="${cls === 'cell-warm' ? 'Warmest source for this day' : cls === 'cell-cool' ? 'Coolest source for this day' : ''}">
               <div class="temp-pair">
                 <strong>${formatTemp(entry.highC, false)}</strong>
                 <span class="low">${formatTemp(entry.lowC, false)}</span>
@@ -345,6 +567,7 @@ function renderDailyTable() {
 
 function renderAll() {
   renderQuickCities();
+  renderAlerts();
   renderHero();
   renderSources();
   renderChart();
@@ -362,8 +585,8 @@ function buildDemoData(city) {
       return {
         time: iso,
         tempC: Math.round((base + offset + wave) * 10) / 10,
-        precipProb: i > 10 && i < 18 ? 45 : 10,
-        windKph: 14 + offset * 2,
+        precipProb: i > 10 && i < 18 ? Math.min(95, Math.round(55 + offset * 12)) : Math.max(5, Math.round(12 + offset * 4)),
+        windKph: Math.max(4, Math.round((14 + offset * 3 + Math.cos(i / 4) * 5) * 10) / 10),
         icon: i > 10 && i < 18 ? 'rain' : 'partly-cloudy',
       };
     });
@@ -383,62 +606,31 @@ function buildDemoData(city) {
     });
 
   const sources = [
-    { id: 'ecmwf', name: 'ECMWF IFS', provider: 'European Centre (Demo)', color: '#3b82f6', coverage: 'Global', status: 'ok', latencyMs: 142, current: { tempC: 11.8, feelsLikeC: 10.4, humidity: 64, windKph: 15, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.3), daily: makeDaily(0.4) },
-    { id: 'gfs', name: 'NOAA GFS', provider: 'US Global Forecast System (Demo)', color: '#f59e0b', coverage: 'Global', status: 'ok', latencyMs: 168, current: { tempC: 12.6, feelsLikeC: 11.3, humidity: 58, windKph: 18, precipProb: 15, condition: 'Mainly clear', icon: 'partly-cloudy' }, hourly: makeHourly(1.0), daily: makeDaily(1.1) },
-    { id: 'nws', name: 'National Weather Service', provider: 'NOAA / weather.gov (Demo)', color: '#ef4444', coverage: 'US Only', status: 'ok', latencyMs: 210, current: { tempC: 11.1, feelsLikeC: 10.1, humidity: 66, windKph: 16, precipProb: 30, condition: 'Mostly Cloudy', icon: 'cloudy' }, hourly: makeHourly(-0.4), daily: makeDaily(-0.3) },
-    { id: 'metno', name: 'MET Norway', provider: 'Norwegian Met Institute (Demo)', color: '#8b5cf6', coverage: 'Nordic / Global', status: 'ok', latencyMs: 195, current: { tempC: 10.9, feelsLikeC: 9.8, humidity: 69, windKph: 14, precipProb: 25, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(-0.6), daily: makeDaily(-0.5) },
-    { id: 'icon', name: 'DWD ICON', provider: 'German Weather Service (Demo)', color: '#10b981', coverage: 'Global', status: 'ok', latencyMs: 155, current: { tempC: 11.5, feelsLikeC: 10.3, humidity: 62, windKph: 13, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.0), daily: makeDaily(0.1) },
+    { id: 'ecmwf', name: 'ECMWF IFS', provider: 'European Centre (Demo)', description: 'High-resolution European global model.', color: '#3b82f6', coverage: 'Global', url: 'https://www.ecmwf.int/', status: 'ok', latencyMs: 142, current: { tempC: 11.8, feelsLikeC: 10.4, humidity: 64, windKph: 15, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.3), daily: makeDaily(0.4) },
+    { id: 'gfs', name: 'NOAA GFS', provider: 'US Global Forecast System (Demo)', description: 'US National Weather Service global model.', color: '#f59e0b', coverage: 'Global', url: 'https://www.ncei.noaa.gov/', status: 'ok', latencyMs: 168, current: { tempC: 12.9, feelsLikeC: 11.5, humidity: 58, windKph: 18, precipProb: 15, condition: 'Mainly clear', icon: 'partly-cloudy' }, hourly: makeHourly(1.1), daily: makeDaily(1.2) },
+    { id: 'nws', name: 'National Weather Service', provider: 'NOAA / weather.gov (Demo)', description: 'Official US human-curated forecast.', color: '#ef4444', coverage: 'US Only', url: 'https://www.weather.gov/', status: 'ok', latencyMs: 210, current: { tempC: 11.1, feelsLikeC: 10.1, humidity: 66, windKph: 16, precipProb: 30, condition: 'Mostly Cloudy', icon: 'cloudy' }, hourly: makeHourly(-0.4), daily: makeDaily(-0.3) },
+    { id: 'metno', name: 'MET Norway', provider: 'Norwegian Met Institute (Demo)', description: 'Nordic high-res model blended globally.', color: '#8b5cf6', coverage: 'Nordic / Global', url: 'https://www.yr.no/', status: 'ok', latencyMs: 195, current: { tempC: 10.7, feelsLikeC: 9.6, humidity: 69, windKph: 14, precipProb: 25, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(-0.7), daily: makeDaily(-0.6) },
+    { id: 'icon', name: 'DWD ICON', provider: 'German Weather Service (Demo)', description: 'German Meteorological Service global model.', color: '#10b981', coverage: 'Global', url: 'https://www.dwd.de/', status: 'ok', latencyMs: 155, current: { tempC: 11.5, feelsLikeC: 10.3, humidity: 62, windKph: 13, precipProb: 20, condition: 'Partly cloudy', icon: 'partly-cloudy' }, hourly: makeHourly(0.0), daily: makeDaily(0.1) },
   ];
-
-  const hourly = sources[0].hourly.map((h, i) => {
-    const bySource = Object.fromEntries(sources.map((s) => [s.id, s.hourly[i].tempC]));
-    const vals = Object.values(bySource);
-    return {
-      time: h.time,
-      tempC: Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10,
-      minTempC: Math.min(...vals),
-      maxTempC: Math.max(...vals),
-      spreadC: Math.round((Math.max(...vals) - Math.min(...vals)) * 10) / 10,
-      precipProb: h.precipProb,
-      icon: h.icon,
-      bySource,
-    };
-  });
-
-  const daily = sources[0].daily.map((d, i) => {
-    const bySource = Object.fromEntries(sources.map((s) => [s.id, s.daily[i]]));
-    const highs = sources.map((s) => s.daily[i].highC);
-    const lows = sources.map((s) => s.daily[i].lowC);
-    return {
-      date: d.date,
-      highC: Math.round((highs.reduce((a, b) => a + b, 0) / highs.length) * 10) / 10,
-      lowC: Math.round((lows.reduce((a, b) => a + b, 0) / lows.length) * 10) / 10,
-      highSpreadC: Math.round((Math.max(...highs) - Math.min(...highs)) * 10) / 10,
-      precipProb: d.precipProb,
-      icon: d.icon,
-      bySource,
-    };
-  });
 
   return {
     location: { name: city.name, region: `${city.admin1 ? `${city.admin1}, ` : ''}${city.country} (Demo)`, lat: city.lat, lon: city.lon },
-    consensus: {
-      sourceCount: 5,
-      agreement: 'moderate',
-      tempSpreadC: 1.7,
-      current: { tempC: 11.6, minTempC: 10.9, maxTempC: 12.6, feelsLikeC: 10.4, windKph: 15.2, humidity: 63.8, precipProb: 22, icon: 'partly-cloudy', condition: 'Partly cloudy' },
-      hourly,
-      daily,
-    },
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+    alerts: [],
+    consensus: buildConsensus(sources),
     sources,
   };
 }
 
-async function loadLocation(loc) {
+async function loadLocation(loc, { forceRefresh = false } = {}) {
   state.currentLocation = loc;
+  localStorage.setItem('skyblend_last_location', JSON.stringify(loc));
+  syncUrl(loc);
   renderQuickCities();
   hideBanner();
-  els.hero.innerHTML = `<div class="skeleton">Fetching live forecasts for ${loc.name} from 5 sources…</div>`;
+  els.refreshBtn.classList.add('spinning');
+  els.hero.innerHTML = `<div class="skeleton">Fetching live forecasts for ${escapeHtml(loc.name)} from 5 sources…</div>`;
 
   const region = [loc.admin1, loc.country].filter(Boolean).join(', ');
   try {
@@ -447,6 +639,7 @@ async function loadLocation(loc) {
       lon: loc.lon,
       name: loc.name,
       region,
+      forceRefresh,
     });
     state.data = payload;
 
@@ -473,7 +666,45 @@ async function loadLocation(loc) {
       },
     );
     renderAll();
+  } finally {
+    els.refreshBtn.classList.remove('spinning');
   }
+}
+
+function closeSearchDropdown() {
+  els.searchResults.hidden = true;
+  els.cityInput.setAttribute('aria-expanded', 'false');
+  state.searchHighlight = -1;
+}
+
+function renderSearchDropdown() {
+  if (state.searchResults.length === 0) {
+    closeSearchDropdown();
+    return;
+  }
+  els.searchResults.innerHTML = state.searchResults
+    .map(
+      (r, i) => `
+      <li role="option" aria-selected="${i === state.searchHighlight}">
+        <button type="button" data-idx="${i}" class="${i === state.searchHighlight ? 'highlighted' : ''}">
+          <strong>${escapeHtml(r.name)}</strong>
+          <span class="sub">${escapeHtml([r.admin1, r.country].filter(Boolean).join(', '))}</span>
+        </button>
+      </li>`,
+    )
+    .join('');
+  els.searchResults.hidden = false;
+  els.cityInput.setAttribute('aria-expanded', 'true');
+
+  els.searchResults.querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const picked = state.searchResults[Number(btn.dataset.idx)];
+      if (!picked) return;
+      els.cityInput.value = picked.name;
+      closeSearchDropdown();
+      loadLocation(picked);
+    });
+  });
 }
 
 let searchTimer = null;
@@ -481,41 +712,43 @@ els.cityInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
   const q = els.cityInput.value.trim();
   if (q.length < 2) {
-    els.searchResults.hidden = true;
+    state.searchResults = [];
+    closeSearchDropdown();
     return;
   }
   searchTimer = setTimeout(async () => {
     try {
-      const results = await searchLocations(q);
-      if (results.length === 0) {
-        els.searchResults.hidden = true;
-        return;
-      }
-      els.searchResults.innerHTML = results
-        .map(
-          (r, i) => `
-          <li role="option">
-            <button type="button" data-idx="${i}">
-              <strong>${r.name}</strong>
-              <span class="sub">${[r.admin1, r.country].filter(Boolean).join(', ')}</span>
-            </button>
-          </li>`,
-        )
-        .join('');
-      els.searchResults.hidden = false;
-
-      els.searchResults.querySelectorAll('button').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const picked = results[Number(btn.dataset.idx)];
-          els.cityInput.value = picked.name;
-          els.searchResults.hidden = true;
-          loadLocation(picked);
-        });
-      });
+      state.searchResults = await searchLocations(q);
+      state.searchHighlight = -1;
+      renderSearchDropdown();
     } catch {
-      els.searchResults.hidden = true;
+      state.searchResults = [];
+      closeSearchDropdown();
     }
   }, 220);
+});
+
+els.cityInput.addEventListener('keydown', (e) => {
+  if (els.searchResults.hidden || state.searchResults.length === 0) return;
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    state.searchHighlight = (state.searchHighlight + 1) % state.searchResults.length;
+    renderSearchDropdown();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    state.searchHighlight = (state.searchHighlight - 1 + state.searchResults.length) % state.searchResults.length;
+    renderSearchDropdown();
+  } else if (e.key === 'Escape') {
+    closeSearchDropdown();
+  } else if (e.key === 'Enter' && state.searchHighlight >= 0) {
+    e.preventDefault();
+    const picked = state.searchResults[state.searchHighlight];
+    if (picked) {
+      els.cityInput.value = picked.name;
+      closeSearchDropdown();
+      loadLocation(picked);
+    }
+  }
 });
 
 els.searchForm.addEventListener('submit', async (e) => {
@@ -525,7 +758,7 @@ els.searchForm.addEventListener('submit', async (e) => {
   try {
     const results = await searchLocations(q);
     if (results[0]) {
-      els.searchResults.hidden = true;
+      closeSearchDropdown();
       loadLocation(results[0]);
     }
   } catch {
@@ -535,7 +768,7 @@ els.searchForm.addEventListener('submit', async (e) => {
 
 document.addEventListener('click', (e) => {
   if (!els.searchForm.contains(e.target)) {
-    els.searchResults.hidden = true;
+    closeSearchDropdown();
   }
 });
 
@@ -556,6 +789,20 @@ els.geoBtn.addEventListener('click', () => {
     },
     () => showBanner('Could not access your location. Please search for a city instead.'),
   );
+});
+
+els.refreshBtn.addEventListener('click', () => {
+  if (state.currentLocation) {
+    loadLocation(state.currentLocation, { forceRefresh: true });
+  }
+});
+
+els.metricSwitcher.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.metric = btn.dataset.metric;
+    applyMetricButtons();
+    renderChart();
+  });
 });
 
 els.unitF.addEventListener('click', () => {
@@ -582,4 +829,5 @@ els.themeBtn.addEventListener('click', () => {
 // Boot
 applyTheme();
 applyUnitButtons();
-loadLocation(state.cities[0]);
+applyMetricButtons();
+loadLocation(getInitialLocation());

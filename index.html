@@ -31,8 +31,10 @@
           <input
             id="city-input"
             type="search"
+            role="combobox"
             placeholder="Search any city (e.g. Seattle, Paris, Tokyo)..."
             aria-autocomplete="list"
+            aria-expanded="false"
             aria-controls="search-results"
           />
           <button type="button" id="geo-btn" class="icon-btn" title="Use my current location" aria-label="Use my current location">
@@ -46,6 +48,12 @@
         </form>
 
         <div class="controls">
+          <button type="button" id="refresh-btn" class="icon-btn" title="Refresh live forecasts" aria-label="Refresh live forecasts">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
           <div class="segmented" role="group" aria-label="Temperature unit">
             <button type="button" id="unit-f" class="seg-btn" aria-pressed="true">°F</button>
             <button type="button" id="unit-c" class="seg-btn" aria-pressed="false">°C</button>
@@ -56,13 +64,15 @@
         </div>
       </div>
 
-      <nav class="quick-cities" aria-label="Popular cities" id="quick-cities"></nav>
+      <nav class="quick-cities" aria-label="Saved and popular cities" id="quick-cities"></nav>
     </header>
 
     <main class="container" id="main-content">
       <div id="status-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
-      <section class="hero-card" id="hero-section" aria-label="Consensus weather summary">
+      <section id="alerts-section" class="alerts-section" aria-label="Active weather alerts" hidden></section>
+
+      <section class="hero-card" id="hero-section" data-condition="partly-cloudy" aria-label="Consensus weather summary">
         <div class="skeleton hero-skeleton">Loading multi-source forecast…</div>
       </section>
 
@@ -70,7 +80,7 @@
         <div class="panel-head">
           <div>
             <h2 id="sources-heading">Source-by-Source Comparison</h2>
-            <p class="panel-sub">Toggle sources to recalculate the blended chart and inspect model divergence.</p>
+            <p class="panel-sub">Toggle sources to recalculate the consensus summary, chart, and 7-day forecast.</p>
           </div>
           <div class="source-pills" id="source-pills" role="group" aria-label="Filter weather sources"></div>
         </div>
@@ -81,7 +91,12 @@
         <div class="panel-head">
           <div>
             <h2 id="hourly-heading">Next 24 Hours — Model Spread</h2>
-            <p class="panel-sub">Shaded band shows the min–max range across enabled sources; dashed line is the consensus average.</p>
+            <p class="panel-sub">Compare hourly predictions and model uncertainty across enabled sources.</p>
+          </div>
+          <div class="segmented" id="metric-switcher" role="group" aria-label="Chart metric">
+            <button type="button" class="seg-btn" data-metric="temp" aria-pressed="true">Temp</button>
+            <button type="button" class="seg-btn" data-metric="precip" aria-pressed="false">Precip %</button>
+            <button type="button" class="seg-btn" data-metric="wind" aria-pressed="false">Wind</button>
           </div>
         </div>
         <div id="hourly-chart"></div>
