@@ -1086,6 +1086,88 @@ body {
   padding: 0.6rem 0;
 }
 
+/* Quick-look Hourly Strip */
+.hourly-strip {
+  display: flex;
+  gap: 0.55rem;
+  overflow-x: auto;
+  max-width: 100%;
+  padding: 0.1rem 0 0.55rem;
+  margin-bottom: 1rem;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hour-card {
+  flex: 0 0 84px;
+  scroll-snap-align: start;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 0.65rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.hour-card.is-now {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.hour-time {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hour-card.is-now .hour-time {
+  color: var(--accent);
+}
+
+.hour-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.hour-temp {
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.hour-precip {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--precip-text);
+}
+
+.hour-precip.dry {
+  color: var(--muted);
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+.hour-wind {
+  font-size: 0.7rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hour-spread {
+  font-size: 0.68rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.06rem 0.38rem;
+  white-space: nowrap;
+}
+
 /* Chart */
 .chart-legend {
   display: flex;

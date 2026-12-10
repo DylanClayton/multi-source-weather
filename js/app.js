@@ -62,6 +62,7 @@ const els = {
   hourlySub: document.getElementById('hourly-sub'),
   hourlyResetBtn: document.getElementById('hourly-reset-btn'),
   metricSwitcher: document.getElementById('metric-switcher'),
+  hourlyStrip: document.getElementById('hourly-strip'),
   hourlyChart: document.getElementById('hourly-chart'),
   dailyTable: document.getElementById('daily-table'),
 };
@@ -671,8 +672,42 @@ function renderSources(consensus = getActiveConsensus()) {
     .join('');
 }
 
+function renderHourlyStrip(series, isNext24h) {
+  if (!els.hourlyStrip) return;
+  if (!series || series.length === 0) {
+    els.hourlyStrip.innerHTML = '';
+    els.hourlyStrip.hidden = true;
+    return;
+  }
+
+  els.hourlyStrip.hidden = false;
+  els.hourlyStrip.innerHTML = series
+    .map((h, i) => {
+      const hr = Number(h.time.slice(11, 13));
+      const isNow = isNext24h && i === 0;
+      const timeLabel = isNow ? 'Now' : `${hr % 12 || 12} ${hr >= 12 ? 'PM' : 'AM'}`;
+      const precipVal = typeof h.precipProb === 'number' ? Math.round(h.precipProb) : null;
+      const isWet = precipVal != null && precipVal >= 15;
+      return `
+        <div class="hour-card ${isNow ? 'is-now' : ''}" role="listitem">
+          <span class="hour-time">${timeLabel}</span>
+          <span class="hour-icon">${weatherIcon(h.icon)}</span>
+          <strong class="hour-temp">${formatTemp(h.tempC, false)}</strong>
+          <span class="hour-precip ${isWet ? '' : 'dry'}">${precipVal != null ? `${precipVal}%` : '—'}</span>
+          <span class="hour-wind">${formatWind(h.windKph)}</span>
+          ${h.spreadC > 0 ? `<span class="hour-spread" title="Model spread">${formatSpread(h.spreadC)}</span>` : ''}
+        </div>
+      `;
+    })
+    .join('');
+}
+
 function renderChart(consensus = getActiveConsensus()) {
   if (!consensus) {
+    if (els.hourlyStrip) {
+      els.hourlyStrip.innerHTML = '';
+      els.hourlyStrip.hidden = true;
+    }
     els.hourlyChart.innerHTML = `<div class="chart-empty">No hourly forecast data available.</div>`;
     return;
   }
@@ -681,21 +716,24 @@ function renderChart(consensus = getActiveConsensus()) {
   const selectedDay = state.daypartIndex > 0 ? daily[state.daypartIndex] : null;
   const dayHours = selectedDay ? consensus.hourlyByDate?.[selectedDay.date] : null;
   const useFutureDay = Boolean(selectedDay && dayHours && dayHours.length >= 2);
+  const series = useFutureDay ? dayHours : consensus.hourly;
 
   if (useFutureDay) {
     const label = formatDayName(selectedDay.date, state.daypartIndex);
-    els.hourlyHeading.textContent = `Hourly Model Spread — ${label}`;
-    els.hourlySub.textContent = `Full 24-hour model comparison for ${label} (12 AM – 11 PM).`;
+    els.hourlyHeading.textContent = `Hourly Breakdown & Spread — ${label}`;
+    els.hourlySub.textContent = `Quick-look hourly cards and 24-hour model comparison for ${label} (12 AM – 11 PM).`;
     els.hourlyResetBtn.hidden = false;
   } else {
-    els.hourlyHeading.textContent = 'Next 24 Hours — Model Spread';
-    els.hourlySub.textContent = 'Compare hourly predictions and model uncertainty across enabled sources.';
+    els.hourlyHeading.textContent = 'Next 24 Hours — Breakdown & Spread';
+    els.hourlySub.textContent = 'Scroll through hourly cards at a glance or inspect model spread on the chart below.';
     els.hourlyResetBtn.hidden = true;
   }
 
+  renderHourlyStrip(series, !useFutureDay);
+
   renderHourlyChart(els.hourlyChart, {
     consensus,
-    hourlySeries: useFutureDay ? dayHours : consensus.hourly,
+    hourlySeries: series,
     isNext24h: !useFutureDay,
     sources: state.data.sources,
     enabledIds: state.enabledSources,
